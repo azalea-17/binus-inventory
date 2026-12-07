@@ -1,80 +1,101 @@
 /*
  * BINUS Inventory frontend
  * API contract:
- * GET    /api/items                 -> [{ id, name, code, category, location, quantity, status }]
+ * POST   /api/auth/register         -> { user, token }
+ * POST   /api/auth/login            -> { user, token }
+ * POST   /api/auth/logout           -> { message }
+ * GET    /api/auth/me               -> { user }
+ * GET    /api/notes                 -> [{ id, user_id, title, content, created_at, updated_at }] (RLS)
+ * GET    /api/notes/:id             -> note JSON or 404 (RLS)
+ * POST   /api/notes                 -> created note JSON (RLS)
+ * PUT    /api/notes/:id             -> updated note JSON or 404 (RLS)
+ * DELETE /api/notes/:id             -> 204 or 404 (RLS)
+ * GET    /api/items                 -> [{ id, name, code, category, location, quantity, status, description }]
  * POST   /api/items                 -> created item JSON
- * PUT    /api/items/:id             -> updated item JSON (or 204)
- * DELETE /api/items/:id             -> 204 (or success JSON)
- * GET    /api/health                 -> optional health endpoint
- *
- * Demo mode is optional for UI development; normal use connects to PostgreSQL through the API.
+ * PUT    /api/items/:id             -> updated item JSON
+ * DELETE /api/items/:id             -> 204
+ * GET    /api/health                -> { status, database }
  */
 const API_BASE = '/api';
 const DEMO_MODE = false;
 const STORAGE_KEY = 'binus-inventory-demo-v1';
-const PROFILE_STORAGE_KEY = 'binus-inventory-profile-v1';
-const DEFAULT_PROFILE = { name: 'Inventory Admin', department: 'Campus Operations' };
 const STATUS = {
   available: { label: 'Tersedia', className: 'available' },
   borrowed: { label: 'Dipinjam', className: 'borrowed' },
   maintenance: { label: 'Perlu pemeriksaan', className: 'maintenance' }
 };
-const CATEGORY_CLASS = { Elektronik: 'electronics', Furnitur: 'furniture', Laboratorium: 'lab', Perlengkapan: 'supplies' };
-const CATEGORY_ICON = { Elektronik: '▣', Furnitur: '▤', Laboratorium: '⌁', Perlengkapan: '▧' };
-const seedItems = [
-  { id: 1, name: 'Proyektor Epson EB-X51', code: 'BIN-ELE-001', category: 'Elektronik', location: 'Ruang Kelas 402', quantity: 8, status: 'available' },
-  { id: 2, name: 'Laptop Lenovo ThinkPad', code: 'BIN-ELE-014', category: 'Elektronik', location: 'Lab Komputer 1', quantity: 24, status: 'borrowed' },
-  { id: 3, name: 'Kursi Kuliah', code: 'BIN-FUR-032', category: 'Furnitur', location: 'Binus Paskal', quantity: 60, status: 'available' },
-  { id: 4, name: 'Arduino Starter Kit', code: 'BIN-LAB-008', category: 'Laboratorium', location: 'Lab IoT', quantity: 12, status: 'maintenance' },
-  { id: 5, name: 'Monitor Dell 24 inch', code: 'BIN-ELE-021', category: 'Elektronik', location: 'Lab Komputer 2', quantity: 18, status: 'available' },
-  { id: 6, name: 'Whiteboard Portable', code: 'BIN-FUR-041', category: 'Furnitur', location: 'Ruang Meeting 3', quantity: 5, status: 'borrowed' },
-  { id: 7, name: 'Kabel HDMI 5 meter', code: 'BIN-PRL-017', category: 'Perlengkapan', location: 'Ruang AV', quantity: 15, status: 'available' }
-];
+const TEST_ACCOUNTS = {
+  a: { email: 'andi@binus.ac.id', password: 'PasswordA123!' },
+  b: { email: 'budi@binus.ac.id', password: 'PasswordB123!' }
+};
+
+let currentUser = null;
 let items = [];
-let editingId = null;
-let pendingDeleteId = null;
+let notes = [];
+let editingItemId = null;
+let editingNoteId = null;
+let pendingDelete = null; // { kind: 'item' | 'note', id }
 let loadError = '';
 let currentView = 'dashboard';
 let accountTrigger = null;
 let accountDialogTrigger = null;
-let profile = readProfile();
 let searchTerm = '';
 let categoryValue = '';
 let statusValue = '';
-const $ = (id) => document.getElementById(id);
+const $ = id => document.getElementById(id);
 
 function readDemoItems() {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) return JSON.parse(saved);
   } catch (error) { console.warn('Demo storage unavailable:', error); }
-  return seedItems.map(item => ({ ...item }));
+  return [];
 }
-function saveDemoItems() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(items)); }
-  catch (error) { console.warn('Could not save demo items:', error); }
+
+function escapeHTML(value) {
+  return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 }
-function readProfile() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(PROFILE_STORAGE_KEY));
-    if (typeof saved?.name === 'string' && saved.name.trim().length >= 2 && saved.name.length <= 60 &&
-        typeof saved?.department === 'string' && saved.department.trim().length >= 2 && saved.department.length <= 80) {
-      return { name: saved.name.trim(), department: saved.department.trim() };
-    }
-  } catch (error) { console.warn('Could not read profile:', error); }
-  return { ...DEFAULT_PROFILE };
-}
+
 function renderProfile() {
-  const initials = profile.name.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
+  const name = currentUser?.name || 'Pengguna';
+  const department = currentUser?.department || 'Campus Operations';
+  const email = currentUser?.email || '';
+  const initials = name.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase() || 'U';
   document.querySelectorAll('[data-profile-initials]').forEach(node => { node.textContent = initials; });
-  document.querySelectorAll('[data-profile-name]').forEach(node => { node.textContent = profile.name; });
-  document.querySelectorAll('[data-profile-department]').forEach(node => { node.textContent = profile.department; });
+  document.querySelectorAll('[data-profile-name]').forEach(node => { node.textContent = name; });
+  document.querySelectorAll('[data-profile-department]').forEach(node => { node.textContent = department; });
+  $('topbarUserEmail').textContent = email;
+  $('sessionUserId').textContent = currentUser?.id ? `#${currentUser.id}` : '—';
+  $('sessionUserEmail').textContent = email || '—';
 }
+
+function showAuthView(mode = 'login') {
+  $('authShell').hidden = false;
+  $('appShell').hidden = true;
+  const isLogin = mode === 'login';
+  $('tabLoginBtn').classList.toggle('active', isLogin);
+  $('tabLoginBtn').setAttribute('aria-selected', String(isLogin));
+  $('tabRegisterBtn').classList.toggle('active', !isLogin);
+  $('tabRegisterBtn').setAttribute('aria-selected', String(!isLogin));
+  $('loginForm').hidden = !isLogin;
+  $('registerForm').hidden = isLogin;
+  $('loginError').hidden = true;
+  $('registerError').hidden = true;
+}
+
+function showAppShell() {
+  $('authShell').hidden = true;
+  $('appShell').hidden = false;
+  renderProfile();
+  showView();
+}
+
 function closeAccountMenu({ restoreFocus = false } = {}) {
   $('accountMenu').hidden = true;
   document.querySelectorAll('[data-account-trigger]').forEach(button => button.setAttribute('aria-expanded', 'false'));
   if (restoreFocus) accountTrigger?.focus();
 }
+
 function toggleAccountMenu(button) {
   const menu = $('accountMenu');
   if (!menu.hidden && accountTrigger === button) {
@@ -92,87 +113,108 @@ function toggleAccountMenu(button) {
   menu.style.top = `${Math.max(12, top)}px`;
   $('editProfileBtn').focus();
 }
+
 function openAccountDialog(id) {
   accountDialogTrigger = $('accountMenu').hidden ? document.activeElement : accountTrigger;
   closeAccountMenu();
-  if (id === 'profileModal') {
-    $('profileName').value = profile.name;
-    $('profileDepartment').value = profile.department;
-    $('profileName').setCustomValidity('');
-    $('profileDepartment').setCustomValidity('');
-  }
   $(id).hidden = false;
   document.body.style.overflow = 'hidden';
   $(id).querySelector('input, button').focus();
 }
+
 function closeAccountDialog() {
   $('profileModal').hidden = true;
   $('helpModal').hidden = true;
   document.body.style.overflow = '';
   accountDialogTrigger?.focus();
 }
-function saveProfile(event) {
-  event.preventDefault();
-  const name = $('profileName').value.trim();
-  const department = $('profileDepartment').value.trim();
-  $('profileName').setCustomValidity(name.length < 2 ? 'Nama tampilan minimal 2 karakter.' : '');
-  $('profileDepartment').setCustomValidity(department.length < 2 ? 'Unit kerja minimal 2 karakter.' : '');
-  if (!$('profileForm').reportValidity()) return;
-  try {
-    const updated = { name, department };
-    localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(updated));
-    profile = updated;
-    renderProfile();
-    closeAccountDialog();
-    toast('Profil disimpan', 'Nama tampilan dan unit kerja diperbarui di browser ini.');
-  } catch (error) {
-    console.error('Could not save profile:', error);
-    toast('Profil belum tersimpan', 'Penyimpanan browser tidak tersedia. Coba lagi setelah penyimpanan diizinkan.', 'error');
-  }
+
+function resolveView() {
+  if (location.hash === '#inventory') return 'inventory';
+  if (location.hash === '#notes') return 'notes';
+  return 'dashboard';
 }
+
 function showView({ focus = false } = {}) {
-  currentView = location.hash === '#inventory' ? 'inventory' : 'dashboard';
-  const dashboard = currentView === 'dashboard';
-  $('currentPage').textContent = dashboard ? 'Dashboard' : 'Data Inventaris';
-  $('pageTitle').innerHTML = dashboard ? 'Inventory overview<span>.</span>' : 'Data inventaris<span>.</span>';
-  $('pageDescription').textContent = dashboard ? 'Kelola dan pantau aset kampus dalam satu tempat.' : 'Cari, filter, dan kelola seluruh aset kampus.';
-  $('dashboardStats').hidden = !dashboard;
-  $('inventoryToolbar').hidden = dashboard;
-  $('viewAllLink').hidden = !dashboard;
-  $('inventoryTitle').textContent = dashboard ? 'Inventaris terbaru' : 'Daftar inventaris';
-  $('inventoryDescription').textContent = dashboard ? 'Lima barang terakhir yang ditambahkan.' : 'Seluruh data aset dan perlengkapan kampus.';
+  currentView = resolveView();
+  const isDashboard = currentView === 'dashboard';
+  const isInventory = currentView === 'inventory';
+  const isNotes = currentView === 'notes';
+
+  $('currentPage').textContent = isNotes ? 'Catatan Pribadi' : isInventory ? 'Data Inventaris' : 'Dashboard';
+  $('pageEyebrow').textContent = isNotes ? 'ROW LEVEL SECURITY (RLS)' : 'CAMPUS OPERATIONS';
+  $('pageTitle').innerHTML = isNotes
+    ? 'Catatan pribadi<span>.</span>'
+    : isInventory
+      ? 'Data inventaris<span>.</span>'
+      : 'Inventory overview<span>.</span>';
+  $('pageDescription').textContent = isNotes
+    ? 'Setiap akun hanya dapat membaca dan mengubah catatannya sendiri di PostgreSQL.'
+    : isInventory
+      ? 'Cari, filter, dan kelola seluruh aset kampus.'
+      : 'Kelola dan pantau aset kampus dalam satu tempat.';
+
+  $('addItemBtn').hidden = isNotes;
+  $('addNoteBtn').hidden = !isNotes;
+  $('dashboardStats').hidden = !isDashboard;
+  $('inventoryPanel').hidden = isNotes;
+  $('inventoryToolbar').hidden = !isInventory;
+  $('viewAllLink').hidden = !isDashboard;
+  $('notesPanel').hidden = !isNotes;
+
+  if (!isNotes) {
+    $('inventoryTitle').textContent = isDashboard ? 'Inventaris terbaru' : 'Daftar inventaris';
+    $('inventoryDescription').textContent = isDashboard ? 'Lima barang terakhir yang ditambahkan.' : 'Seluruh data aset dan perlengkapan kampus.';
+  }
+
   document.querySelectorAll('[data-view]').forEach(link => {
     const active = link.dataset.view === currentView;
     link.classList.toggle('active', active);
     if (active) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
+
   closeAccountMenu();
   $('sidebar').classList.remove('open');
-  render();
+  if (isNotes) renderNotes();
+  else renderItems();
+
   if (focus) {
     window.scrollTo(0, 0);
     $('pageTitle').focus({ preventScroll: true });
   }
 }
+
 async function apiRequest(path, options = {}) {
   const response = await fetch(`${API_BASE}${path}`, {
+    credentials: 'same-origin',
     ...options,
     headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) }
   });
+  if (response.status === 401 && !path.startsWith('/auth/login') && !path.startsWith('/auth/register')) {
+    currentUser = null;
+    items = [];
+    notes = [];
+    showAuthView('login');
+  }
   if (!response.ok) {
     let message = `Permintaan gagal (${response.status})`;
-    try { const body = await response.json(); message = body.message || body.error || message; } catch (_) {}
-    throw new Error(message);
+    try {
+      const body = await response.json();
+      message = body.message || body.error || message;
+    } catch (_) {}
+    const err = new Error(message);
+    err.status = response.status;
+    throw err;
   }
   if (response.status === 204) return null;
   const type = response.headers.get('content-type') || '';
   return type.includes('application/json') ? response.json() : null;
 }
+
 function normalizeItems(payload) {
-  // Accept either a plain array or { items: [...] } response from the API.
   const list = Array.isArray(payload) ? payload : payload?.items;
-  if (!Array.isArray(list)) throw new Error('Format data API tidak sesuai. Backend perlu mengembalikan array barang.');
+  if (!Array.isArray(list)) throw new Error('Format data API tidak sesuai.');
   return list.map(item => ({
     ...item,
     id: item.id,
@@ -181,43 +223,65 @@ function normalizeItems(payload) {
     category: String(item.category ?? 'Perlengkapan'),
     location: String(item.location ?? '-'),
     quantity: Number(item.quantity ?? 0),
-    status: STATUS[item.status] ? item.status : 'available'
+    status: STATUS[item.status] ? item.status : 'available',
+    description: String(item.description ?? '')
   }));
 }
+
 async function loadItems({ quiet = false } = {}) {
   if (DEMO_MODE) {
     items = readDemoItems();
     loadError = '';
-    render();
+    renderItems();
     return;
   }
   try {
     const payload = await apiRequest('/items');
     items = normalizeItems(payload);
     loadError = '';
-    render();
+    renderItems();
   } catch (error) {
+    if (error.status === 401) return;
     loadError = error.message;
     renderErrorState(error.message);
     if (!quiet) toast('Koneksi gagal', `${error.message}. Periksa backend dan konfigurasi Nginx.`, 'error');
   }
 }
+
+async function loadNotes({ quiet = false } = {}) {
+  try {
+    const payload = await apiRequest('/notes');
+    notes = Array.isArray(payload) ? payload : [];
+    renderNotes();
+  } catch (error) {
+    if (error.status === 401) return;
+    if (!quiet) toast('Gagal memuat catatan', error.message, 'error');
+  }
+}
+
 function renderErrorState(message) {
-  $('inventoryBody').innerHTML = `<tr><td colspan="7" class="empty-cell"><div class="empty-state"><strong>Data belum dapat dimuat</strong><span>${escapeHTML(message)}</span><span>Pastikan backend aktif dan endpoint GET /api/items tersedia.</span></div></td></tr>`;
-  $('statTotal').textContent = '—'; $('statAvailable').textContent = '—'; $('statBorrowed').textContent = '—'; $('statMaintenance').textContent = '—';
-  $('recordCount').textContent = '— item'; $('tableSummary').textContent = 'Tidak dapat mengambil data';
+  $('inventoryBody').innerHTML = `<tr><td colspan="7" class="empty-cell"><div class="empty-state"><strong>Data belum dapat dimuat</strong><span>${escapeHTML(message)}</span></div></td></tr>`;
+  $('statTotal').textContent = '—';
+  $('statAvailable').textContent = '—';
+  $('statBorrowed').textContent = '—';
+  $('statMaintenance').textContent = '—';
+  $('recordCount').textContent = '— item';
+  $('tableSummary').textContent = 'Tidak dapat mengambil data';
 }
-function escapeHTML(value) {
-  return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
-}
+
 function filteredItems() {
   return items.filter(item => {
     const query = searchTerm.toLowerCase();
-    const matchesText = !query || item.name.toLowerCase().includes(query) || item.code.toLowerCase().includes(query) || item.location.toLowerCase().includes(query);
+    const matchesText = !query
+      || item.name.toLowerCase().includes(query)
+      || item.code.toLowerCase().includes(query)
+      || item.location.toLowerCase().includes(query)
+      || item.description.toLowerCase().includes(query);
     return matchesText && (!categoryValue || item.category === categoryValue) && (!statusValue || item.status === statusValue);
   });
 }
-function render() {
+
+function renderItems() {
   if (loadError) { renderErrorState(loadError); return; }
   const available = items.filter(item => item.status === 'available').length;
   const borrowed = items.filter(item => item.status === 'borrowed').length;
@@ -226,19 +290,23 @@ function render() {
   $('statAvailable').textContent = available.toLocaleString('id-ID');
   $('statBorrowed').textContent = borrowed.toLocaleString('id-ID');
   $('statMaintenance').textContent = maintenance.toLocaleString('id-ID');
+
   const visible = currentView === 'dashboard' ? items.slice(0, 5) : filteredItems();
   $('recordCount').textContent = `${visible.length} item`;
   $('tableSummary').textContent = `Menampilkan ${visible.length} dari ${items.length} jenis barang`;
+
   if (!visible.length) {
     const title = items.length ? 'Barang tidak ditemukan' : 'Belum ada barang';
     const message = items.length ? 'Coba ubah kata kunci atau filter pencarian.' : 'Klik Tambah barang untuk mencatat aset pertama.';
     $('inventoryBody').innerHTML = `<tr><td colspan="7" class="empty-cell"><div class="empty-state"><strong>${title}</strong><span>${message}</span></div></td></tr>`;
     return;
   }
+
   $('inventoryBody').innerHTML = visible.map(item => {
     const status = STATUS[item.status] || STATUS.available;
+    const subtitle = item.description ? escapeHTML(item.description.slice(0, 72)) : 'Campus asset';
     return `<tr>
-      <td><div class="item-cell"><div><div class="item-name">${escapeHTML(item.name)}</div><div class="item-subtitle">Campus asset</div></div></div></td>
+      <td><div class="item-cell"><div><div class="item-name">${escapeHTML(item.name)}</div><div class="item-subtitle">${subtitle}</div></div></div></td>
       <td><span class="code-text">${escapeHTML(item.code)}</span></td>
       <td><span class="category-pill">${escapeHTML(item.category)}</span></td>
       <td>${escapeHTML(item.location)}</td><td><strong>${Number(item.quantity).toLocaleString('id-ID')}</strong></td>
@@ -247,42 +315,74 @@ function render() {
     </tr>`;
   }).join('');
 }
-function clearErrors() {
-  ['name', 'code', 'category', 'location', 'quantity', 'status'].forEach(key => {
+
+function renderNotes() {
+  $('notesCount').textContent = `${notes.length} catatan`;
+  if (!notes.length) {
+    $('notesGrid').innerHTML = '<div class="notes-empty">Belum ada catatan pribadi untuk akun ini. Klik <strong>+ Tambah catatan</strong> untuk membuat catatan yang dilindungi RLS.</div>';
+    return;
+  }
+  $('notesGrid').innerHTML = notes.map(note => {
+    const updated = note.updated_at ? new Date(note.updated_at).toLocaleString('id-ID') : '';
+    return `<article class="note-card">
+      <div class="note-card-head">
+        <span class="note-badge">Note #${escapeHTML(note.id)} · Owner #${escapeHTML(note.user_id)}</span>
+        <div class="row-actions">
+          <button class="small-action" data-note-action="edit" data-id="${escapeHTML(note.id)}" aria-label="Edit catatan ${escapeHTML(note.title)}" title="Edit">✎</button>
+          <button class="small-action delete" data-note-action="delete" data-id="${escapeHTML(note.id)}" aria-label="Hapus catatan ${escapeHTML(note.title)}" title="Hapus">⌫</button>
+        </div>
+      </div>
+      <h3>${escapeHTML(note.title)}</h3>
+      <p>${escapeHTML(note.content)}</p>
+      <div class="note-card-foot"><span>Dilindungi RLS PostgreSQL</span><span>${escapeHTML(updated)}</span></div>
+    </article>`;
+  }).join('');
+}
+
+function clearItemErrors() {
+  ['name', 'code', 'category', 'location', 'quantity', 'status', 'description'].forEach(key => {
     const field = $(`item${key[0].toUpperCase()}${key.slice(1)}`);
     const error = $(`${key}Error`);
     if (field) field.removeAttribute('aria-invalid');
     if (error) error.textContent = '';
   });
 }
-function setFieldError(key, message) {
+
+function setItemFieldError(key, message) {
   const field = $(`item${key[0].toUpperCase()}${key.slice(1)}`);
   const error = $(`${key}Error`);
   if (field) field.setAttribute('aria-invalid', 'true');
   if (error) error.textContent = message;
 }
-function validateForm() {
-  clearErrors();
+
+function validateItemForm() {
+  clearItemErrors();
   const values = {
-    name: $('itemName').value.trim(), code: $('itemCode').value.trim().toUpperCase(),
-    category: $('itemCategory').value, location: $('itemLocation').value.trim(),
-    quantity: $('itemQuantity').value, status: $('itemStatus').value
+    name: $('itemName').value.trim(),
+    code: $('itemCode').value.trim().toUpperCase(),
+    category: $('itemCategory').value,
+    location: $('itemLocation').value.trim(),
+    quantity: $('itemQuantity').value,
+    status: $('itemStatus').value,
+    description: $('itemDescription').value.trim()
   };
   let valid = true;
-  if (values.name.length < 2) { setFieldError('name', 'Nama barang minimal 2 karakter.'); valid = false; }
-  if (!values.code || !/^[A-Z0-9][A-Z0-9-]{1,29}$/.test(values.code)) { setFieldError('code', 'Gunakan 2–30 karakter: huruf, angka, atau tanda hubung.'); valid = false; }
-  if (!['Elektronik','Furnitur','Laboratorium','Perlengkapan'].includes(values.category)) { setFieldError('category', 'Pilih kategori yang tersedia.'); valid = false; }
-  if (values.location.length < 2) { setFieldError('location', 'Lokasi minimal 2 karakter.'); valid = false; }
+  if (values.name.length < 2) { setItemFieldError('name', 'Nama barang minimal 2 karakter.'); valid = false; }
+  if (!values.code || !/^[A-Z0-9][A-Z0-9-]{1,29}$/.test(values.code)) { setItemFieldError('code', 'Gunakan 2–30 karakter: huruf, angka, atau tanda hubung.'); valid = false; }
+  if (!['Elektronik', 'Furnitur', 'Laboratorium', 'Perlengkapan'].includes(values.category)) { setItemFieldError('category', 'Pilih kategori yang tersedia.'); valid = false; }
+  if (values.location.length < 2) { setItemFieldError('location', 'Lokasi minimal 2 karakter.'); valid = false; }
   const quantity = Number(values.quantity);
-  if (values.quantity === '' || !Number.isInteger(quantity) || quantity < 0 || quantity > 100000) { setFieldError('quantity', 'Jumlah harus bilangan bulat 0–100.000.'); valid = false; }
-  if (!Object.hasOwn(STATUS, values.status)) { setFieldError('status', 'Pilih status yang valid.'); valid = false; }
-  const duplicate = items.some(item => String(item.code).toUpperCase() === values.code && String(item.id) !== String(editingId));
-  if (duplicate) { setFieldError('code', 'Kode aset sudah digunakan.'); valid = false; }
+  if (values.quantity === '' || !Number.isInteger(quantity) || quantity < 0 || quantity > 100000) { setItemFieldError('quantity', 'Jumlah harus bilangan bulat 0–100.000.'); valid = false; }
+  if (!Object.hasOwn(STATUS, values.status)) { setItemFieldError('status', 'Pilih status yang valid.'); valid = false; }
+  if (values.description.length > 1000) { setItemFieldError('description', 'Deskripsi maksimal 1000 karakter.'); valid = false; }
+  const duplicate = items.some(item => String(item.code).toUpperCase() === values.code && String(item.id) !== String(editingItemId));
+  if (duplicate) { setItemFieldError('code', 'Kode aset sudah digunakan.'); valid = false; }
   if (valid) values.quantity = quantity;
   return valid ? values : null;
 }
-function openForm(item = null) {
-  editingId = item ? item.id : null;
+
+function openItemForm(item = null) {
+  editingItemId = item ? item.id : null;
   $('modalTitle').textContent = item ? 'Edit barang' : 'Tambah barang';
   $('saveItemBtn').textContent = item ? 'Simpan perubahan' : 'Simpan barang';
   $('itemName').value = item?.name ?? '';
@@ -291,12 +391,61 @@ function openForm(item = null) {
   $('itemLocation').value = item?.location ?? '';
   $('itemQuantity').value = item?.quantity ?? 1;
   $('itemStatus').value = item?.status ?? 'available';
-  clearErrors();
+  $('itemDescription').value = item?.description ?? '';
+  clearItemErrors();
   $('itemModal').hidden = false;
   document.body.style.overflow = 'hidden';
   setTimeout(() => $('itemName').focus(), 0);
 }
-function closeForm() { $('itemModal').hidden = true; document.body.style.overflow = ''; editingId = null; }
+
+function closeItemForm() {
+  $('itemModal').hidden = true;
+  document.body.style.overflow = '';
+  editingItemId = null;
+}
+
+function clearNoteErrors() {
+  ['noteTitleInput', 'noteContentInput'].forEach(id => $(id).removeAttribute('aria-invalid'));
+  $('noteTitleError').textContent = '';
+  $('noteContentError').textContent = '';
+}
+
+function validateNoteForm() {
+  clearNoteErrors();
+  const title = $('noteTitleInput').value.trim();
+  const content = $('noteContentInput').value.trim();
+  let valid = true;
+  if (title.length < 2 || title.length > 120) {
+    $('noteTitleInput').setAttribute('aria-invalid', 'true');
+    $('noteTitleError').textContent = 'Judul catatan harus 2–120 karakter.';
+    valid = false;
+  }
+  if (content.length < 1 || content.length > 4000) {
+    $('noteContentInput').setAttribute('aria-invalid', 'true');
+    $('noteContentError').textContent = 'Isi catatan harus 1–4000 karakter.';
+    valid = false;
+  }
+  return valid ? { title, content } : null;
+}
+
+function openNoteForm(note = null) {
+  editingNoteId = note ? note.id : null;
+  $('noteModalTitle').textContent = note ? 'Edit catatan pribadi' : 'Tambah catatan pribadi';
+  $('saveNoteBtn').textContent = note ? 'Simpan perubahan' : 'Simpan catatan';
+  $('noteTitleInput').value = note?.title ?? '';
+  $('noteContentInput').value = note?.content ?? '';
+  clearNoteErrors();
+  $('noteModal').hidden = false;
+  document.body.style.overflow = 'hidden';
+  setTimeout(() => $('noteTitleInput').focus(), 0);
+}
+
+function closeNoteForm() {
+  $('noteModal').hidden = true;
+  document.body.style.overflow = '';
+  editingNoteId = null;
+}
+
 function toast(title, message, type = 'success') {
   const node = document.createElement('div');
   node.className = `toast ${type}`;
@@ -304,23 +453,20 @@ function toast(title, message, type = 'success') {
   $('toastRegion').appendChild(node);
   setTimeout(() => node.remove(), 4200);
 }
+
 async function saveItem(values) {
-  const wasEditing = editingId !== null;
+  const wasEditing = editingItemId !== null;
   $('saveItemBtn').disabled = true;
   $('saveItemBtn').textContent = 'Menyimpan...';
   try {
-    if (DEMO_MODE) {
-      if (editingId !== null) items = items.map(item => String(item.id) === String(editingId) ? { ...item, ...values } : item);
-      else items.unshift({ id: `demo-${Date.now()}`, ...values });
-      saveDemoItems();
-    } else if (editingId !== null) {
-      await apiRequest(`/items/${encodeURIComponent(editingId)}`, { method: 'PUT', body: JSON.stringify(values) });
+    if (wasEditing) {
+      await apiRequest(`/items/${encodeURIComponent(editingItemId)}`, { method: 'PUT', body: JSON.stringify(values) });
     } else {
       await apiRequest('/items', { method: 'POST', body: JSON.stringify(values) });
     }
-    closeForm();
-    if (DEMO_MODE) render(); else await loadItems({ quiet: true });
-    toast(wasEditing ? 'Perubahan disimpan' : 'Barang ditambahkan', DEMO_MODE ? 'Berhasil di mode demo. Belum tersimpan di PostgreSQL.' : 'Data berhasil disimpan ke server.');
+    closeItemForm();
+    await loadItems({ quiet: true });
+    toast(wasEditing ? 'Perubahan disimpan' : 'Barang ditambahkan', 'Data berhasil disimpan ke PostgreSQL.');
   } catch (error) {
     toast('Gagal menyimpan', error.message, 'error');
   } finally {
@@ -328,46 +474,237 @@ async function saveItem(values) {
     $('saveItemBtn').textContent = wasEditing ? 'Simpan perubahan' : 'Simpan barang';
   }
 }
-function askDelete(id) {
-  const item = items.find(entry => String(entry.id) === String(id));
-  if (!item) return;
-  pendingDeleteId = id;
-  $('confirmText').textContent = `Barang “${item.name}” (${item.code}) akan dihapus dari inventaris.`;
+
+async function saveNote(values) {
+  const wasEditing = editingNoteId !== null;
+  $('saveNoteBtn').disabled = true;
+  $('saveNoteBtn').textContent = 'Menyimpan...';
+  try {
+    if (wasEditing) {
+      await apiRequest(`/notes/${encodeURIComponent(editingNoteId)}`, { method: 'PUT', body: JSON.stringify(values) });
+    } else {
+      await apiRequest('/notes', { method: 'POST', body: JSON.stringify(values) });
+    }
+    closeNoteForm();
+    await loadNotes({ quiet: true });
+    toast(wasEditing ? 'Catatan diperbarui' : 'Catatan ditambahkan', 'Disimpan dengan proteksi RLS PostgreSQL.');
+  } catch (error) {
+    toast('Gagal menyimpan catatan', error.message, 'error');
+  } finally {
+    $('saveNoteBtn').disabled = false;
+    $('saveNoteBtn').textContent = wasEditing ? 'Simpan perubahan' : 'Simpan catatan';
+  }
+}
+
+function askDelete(kind, id) {
+  if (kind === 'item') {
+    const item = items.find(entry => String(entry.id) === String(id));
+    if (!item) return;
+    $('confirmTitle').textContent = 'Hapus barang?';
+    $('confirmText').textContent = `Barang “${item.name}” (${item.code}) akan dihapus dari inventaris.`;
+  } else {
+    const note = notes.find(entry => String(entry.id) === String(id));
+    if (!note) return;
+    $('confirmTitle').textContent = 'Hapus catatan pribadi?';
+    $('confirmText').textContent = `Catatan “${note.title}” akan dihapus permanen.`;
+  }
+  pendingDelete = { kind, id };
   $('confirmModal').hidden = false;
   document.body.style.overflow = 'hidden';
 }
-function closeDelete() { $('confirmModal').hidden = true; pendingDeleteId = null; document.body.style.overflow = ''; }
-async function deleteItem() {
-  if (pendingDeleteId === null) return;
-  const id = pendingDeleteId;
-  $('confirmDelete').disabled = true;
-  try {
-    if (DEMO_MODE) { items = items.filter(item => String(item.id) !== String(id)); saveDemoItems(); }
-    else await apiRequest(`/items/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    closeDelete();
-    if (DEMO_MODE) render(); else await loadItems({ quiet: true });
-    toast('Barang dihapus', DEMO_MODE ? 'Data demo berhasil dihapus dari browser.' : 'Data berhasil dihapus dari database.');
-  } catch (error) { toast('Gagal menghapus', error.message, 'error'); }
-  finally { $('confirmDelete').disabled = false; }
+
+function closeDelete() {
+  $('confirmModal').hidden = true;
+  pendingDelete = null;
+  document.body.style.overflow = '';
 }
 
-$('addItemBtn').addEventListener('click', () => openForm());
-$('closeModal').addEventListener('click', closeForm);
-$('cancelModal').addEventListener('click', closeForm);
-$('itemModal').addEventListener('click', event => { if (event.target === $('itemModal')) closeForm(); });
-$('itemForm').addEventListener('submit', event => { event.preventDefault(); const values = validateForm(); if (values) saveItem(values); });
+async function confirmDeleteAction() {
+  if (!pendingDelete) return;
+  const { kind, id } = pendingDelete;
+  $('confirmDelete').disabled = true;
+  try {
+    if (kind === 'item') {
+      await apiRequest(`/items/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      closeDelete();
+      await loadItems({ quiet: true });
+      toast('Barang dihapus', 'Data berhasil dihapus dari PostgreSQL.');
+    } else {
+      await apiRequest(`/notes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      closeDelete();
+      await loadNotes({ quiet: true });
+      toast('Catatan dihapus', 'Catatan pribadi berhasil dihapus.');
+    }
+  } catch (error) {
+    toast('Gagal menghapus', error.message, 'error');
+  } finally {
+    $('confirmDelete').disabled = false;
+  }
+}
+
+async function runRlsProbe(mode) {
+  const id = Number($('probeNoteId').value);
+  const output = $('probeResult');
+  output.hidden = false;
+  if (!Number.isInteger(id) || id <= 0) {
+    output.textContent = 'Masukkan ID catatan bilangan bulat positif (misal: 1).';
+    return;
+  }
+  const path = `${API_BASE}/notes/${id}`;
+  const init = mode === 'read'
+    ? { method: 'GET', credentials: 'same-origin' }
+    : {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Uji Ubah Lintas Akun', content: `Percobaan ubah oleh ${currentUser?.email}` })
+      };
+
+  try {
+    const response = await fetch(path, init);
+    const text = await response.text();
+    let parsed = text;
+    try { parsed = JSON.stringify(JSON.parse(text), null, 2); } catch (_) {}
+    output.textContent = `Akun aktif : ${currentUser?.email} (user_id=${currentUser?.id})\nRequest    : ${init.method} ${path}\nHTTP Status: ${response.status} ${response.statusText}\nResponse   :\n${parsed}`;
+  } catch (error) {
+    output.textContent = `Request gagal: ${error.message}`;
+  }
+}
+
+async function handleLogin(event) {
+  event.preventDefault();
+  $('loginError').hidden = true;
+  $('loginSubmitBtn').disabled = true;
+  try {
+    const result = await apiRequest('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: $('loginEmail').value.trim(),
+        password: $('loginPassword').value
+      })
+    });
+    currentUser = result.user;
+    $('loginForm').reset();
+    showAppShell();
+    await Promise.all([loadItems({ quiet: true }), loadNotes({ quiet: true })]);
+    toast('Berhasil masuk', `Selamat datang, ${currentUser.name}.`);
+  } catch (error) {
+    $('loginError').textContent = error.message;
+    $('loginError').hidden = false;
+  } finally {
+    $('loginSubmitBtn').disabled = false;
+  }
+}
+
+async function handleRegister(event) {
+  event.preventDefault();
+  $('registerError').hidden = true;
+  $('registerSubmitBtn').disabled = true;
+  try {
+    const result = await apiRequest('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: $('registerName').value.trim(),
+        email: $('registerEmail').value.trim(),
+        department: $('registerDepartment').value.trim(),
+        password: $('registerPassword').value
+      })
+    });
+    currentUser = result.user;
+    $('registerForm').reset();
+    showAppShell();
+    await Promise.all([loadItems({ quiet: true }), loadNotes({ quiet: true })]);
+    toast('Akun dibuat', `Selamat datang, ${currentUser.name}.`);
+  } catch (error) {
+    $('registerError').textContent = error.message;
+    $('registerError').hidden = false;
+  } finally {
+    $('registerSubmitBtn').disabled = false;
+  }
+}
+
+async function handleLogout() {
+  closeAccountMenu();
+  closeAccountDialog();
+  try {
+    await apiRequest('/auth/logout', { method: 'POST' });
+  } catch (_) {}
+  currentUser = null;
+  items = [];
+  notes = [];
+  $('probeResult').hidden = true;
+  showAuthView('login');
+  toast('Berhasil keluar', 'Sesi ditutup. Masuk kembali untuk melihat data yang tersimpan.');
+}
+
+async function bootstrap() {
+  try {
+    const session = await apiRequest('/auth/me');
+    currentUser = session.user;
+    showAppShell();
+    await Promise.all([loadItems({ quiet: true }), loadNotes({ quiet: true })]);
+  } catch {
+    showAuthView('login');
+  }
+}
+
+// Auth listeners
+$('tabLoginBtn').addEventListener('click', () => showAuthView('login'));
+$('tabRegisterBtn').addEventListener('click', () => showAuthView('register'));
+$('loginForm').addEventListener('submit', handleLogin);
+$('registerForm').addEventListener('submit', handleRegister);
+document.querySelectorAll('[data-fill-account]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const preset = TEST_ACCOUNTS[btn.dataset.fillAccount];
+    if (!preset) return;
+    $('loginEmail').value = preset.email;
+    $('loginPassword').value = preset.password;
+    $('loginError').hidden = true;
+  });
+});
+
+// Logout listeners
+$('topbarLogoutBtn').addEventListener('click', handleLogout);
+$('menuLogoutBtn').addEventListener('click', handleLogout);
+$('modalLogoutBtn').addEventListener('click', handleLogout);
+
+// Item & Note modal listeners
+$('addItemBtn').addEventListener('click', () => openItemForm());
+$('closeModal').addEventListener('click', closeItemForm);
+$('cancelModal').addEventListener('click', closeItemForm);
+$('itemModal').addEventListener('click', event => { if (event.target === $('itemModal')) closeItemForm(); });
+$('itemForm').addEventListener('submit', event => { event.preventDefault(); const values = validateItemForm(); if (values) saveItem(values); });
+
+$('addNoteBtn').addEventListener('click', () => openNoteForm());
+$('closeNoteModal').addEventListener('click', closeNoteForm);
+$('cancelNoteModal').addEventListener('click', closeNoteForm);
+$('noteModal').addEventListener('click', event => { if (event.target === $('noteModal')) closeNoteForm(); });
+$('noteForm').addEventListener('submit', event => { event.preventDefault(); const values = validateNoteForm(); if (values) saveNote(values); });
+
 $('inventoryBody').addEventListener('click', event => {
   const button = event.target.closest('button[data-action]');
   if (!button) return;
   const item = items.find(entry => String(entry.id) === button.dataset.id);
-  if (button.dataset.action === 'edit' && item) openForm(item);
-  if (button.dataset.action === 'delete') askDelete(button.dataset.id);
+  if (button.dataset.action === 'edit' && item) openItemForm(item);
+  if (button.dataset.action === 'delete') askDelete('item', button.dataset.id);
 });
-$('searchInput').addEventListener('input', event => { searchTerm = event.target.value.trim(); render(); });
-$('categoryFilter').addEventListener('change', event => { categoryValue = event.target.value; render(); });
-$('statusFilter').addEventListener('change', event => { statusValue = event.target.value; render(); });
+
+$('notesGrid').addEventListener('click', event => {
+  const button = event.target.closest('button[data-note-action]');
+  if (!button) return;
+  const note = notes.find(entry => String(entry.id) === button.dataset.id);
+  if (button.dataset.noteAction === 'edit' && note) openNoteForm(note);
+  if (button.dataset.noteAction === 'delete') askDelete('note', button.dataset.id);
+});
+
+$('probeReadBtn').addEventListener('click', () => runRlsProbe('read'));
+$('probeUpdateBtn').addEventListener('click', () => runRlsProbe('update'));
+
+$('searchInput').addEventListener('input', event => { searchTerm = event.target.value.trim(); renderItems(); });
+$('categoryFilter').addEventListener('change', event => { categoryValue = event.target.value; renderItems(); });
+$('statusFilter').addEventListener('change', event => { statusValue = event.target.value; renderItems(); });
 $('cancelDelete').addEventListener('click', closeDelete);
-$('confirmDelete').addEventListener('click', deleteItem);
+$('confirmDelete').addEventListener('click', confirmDeleteAction);
 $('confirmModal').addEventListener('click', event => { if (event.target === $('confirmModal')) closeDelete(); });
 $('mobileMenu').addEventListener('click', () => $('sidebar').classList.toggle('open'));
 $('refreshItemsBtn').addEventListener('click', async () => {
@@ -376,25 +713,23 @@ $('refreshItemsBtn').addEventListener('click', async () => {
   try { await loadItems(); }
   finally { $('refreshItemsBtn').disabled = false; $('refreshItemsBtn').textContent = 'Muat ulang'; }
 });
+
 document.querySelectorAll('[data-account-trigger]').forEach(button => {
   button.addEventListener('click', () => toggleAccountMenu(button));
 });
 $('editProfileBtn').addEventListener('click', () => openAccountDialog('profileModal'));
 $('accountHelpBtn').addEventListener('click', () => openAccountDialog('helpModal'));
 $('sidebarHelpBtn').addEventListener('click', () => openAccountDialog('helpModal'));
-$('profileForm').addEventListener('submit', saveProfile);
-['profileName', 'profileDepartment'].forEach(id => {
-  $(id).addEventListener('input', () => $(id).setCustomValidity(''));
-});
 document.querySelectorAll('[data-close-account-dialog]').forEach(button => button.addEventListener('click', closeAccountDialog));
 ['profileModal', 'helpModal'].forEach(id => {
   $(id).addEventListener('click', event => { if (event.target === $(id)) closeAccountDialog(); });
 });
 $('helpInventoryBtn').addEventListener('click', () => {
   closeAccountDialog();
-  location.hash = 'inventory';
+  location.hash = 'notes';
   showView({ focus: true });
 });
+
 document.addEventListener('click', event => {
   if (!event.target.closest('[data-account-trigger], #accountMenu')) closeAccountMenu();
 });
@@ -402,28 +737,19 @@ document.addEventListener('focusin', event => {
   if (!$('accountMenu').hidden && !event.target.closest('[data-account-trigger], #accountMenu')) closeAccountMenu();
 });
 window.addEventListener('resize', () => closeAccountMenu());
-window.addEventListener('hashchange', () => showView({ focus: true }));
+window.addEventListener('hashchange', () => { if (currentUser) showView({ focus: true }); });
 document.querySelectorAll('[data-view], .brand').forEach(link => {
   link.addEventListener('click', () => $('sidebar').classList.remove('open'));
 });
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
-    if (!$('itemModal').hidden) closeForm();
+    if (!$('itemModal').hidden) closeItemForm();
+    if (!$('noteModal').hidden) closeNoteForm();
     if (!$('confirmModal').hidden) closeDelete();
     if (!$('profileModal').hidden || !$('helpModal').hidden) closeAccountDialog();
     if (!$('accountMenu').hidden) closeAccountMenu({ restoreFocus: true });
     $('sidebar').classList.remove('open');
   }
-  if (event.key === 'Tab') {
-    const dialog = document.querySelector('.modal-backdrop:not([hidden]) [role="dialog"], .confirm-backdrop:not([hidden]) [role="alertdialog"]');
-    if (!dialog) return;
-    const fields = [...dialog.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]')];
-    const first = fields[0];
-    const last = fields[fields.length - 1];
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-  }
 });
-renderProfile();
-showView();
-loadItems();
+
+bootstrap();

@@ -6,10 +6,10 @@
 
 services:
   # ----------------------------------------------------------------------------
-  # 1. DATABASE SERVICE: PostgreSQL 17 Alpine (Persistent Data Storage)
+  # 1. DATABASE SERVICE: PostgreSQL 17 + pgvector (Persistent Data & Vectors)
   # ----------------------------------------------------------------------------
   db:
-    image: postgres:17-alpine
+    image: pgvector/pgvector:pg17
     container_name: binus-postgres
     restart: unless-stopped
     environment:
@@ -49,6 +49,10 @@ services:
       PGDATABASE: ${POSTGRES_DB:-binus_inventory}
       PGUSER: ${POSTGRES_USER:-inventory}
       PGPASSWORD: ${POSTGRES_PASSWORD:-inventory_local}
+      JWT_SECRET: ${JWT_SECRET:-binus_inventory_local_jwt_secret_change_in_prod}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
     depends_on:
       db:
         condition: service_healthy
@@ -91,12 +95,70 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # ----------------------------------------------------------------------------
+  # 4. MONITORING COLLECTOR: Prometheus (Scrape /metrics setiap 5 detik)
+  # ----------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    container_name: binus-prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - binus-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ----------------------------------------------------------------------------
+  # 5. MONITORING DASHBOARD: Grafana (Auto-provisioned Request Rate, Latency, CPU/RAM)
+  # ----------------------------------------------------------------------------
+  grafana:
+    image: grafana/grafana:11.6.0
+    container_name: binus-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin123}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - binus-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 # ==============================================================================
 # VOLUMES & ISOLATED NETWORK DEFINITIONS
 # ==============================================================================
 volumes:
   postgres_data:
     name: binus_postgres_data
+  prometheus_data:
+    name: binus_prometheus_data
+  grafana_data:
+    name: binus_grafana_data
 
 networks:
   binus-network:

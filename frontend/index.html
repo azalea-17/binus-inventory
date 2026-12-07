@@ -12,7 +12,66 @@
   <script src="script.js" defer></script>
 </head>
 <body>
-  <div class="app-shell">
+  <section class="auth-shell" id="authShell" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark" aria-hidden="true">B<span>+</span></span>
+        <div>
+          <strong>BINUS INVENTORY</strong>
+          <small>Campus Asset &amp; Private Notes (RLS)</small>
+        </div>
+      </div>
+
+      <div class="auth-tabs" role="tablist" aria-label="Mode autentikasi">
+        <button class="auth-tab active" id="tabLoginBtn" type="button" role="tab" aria-selected="true">Masuk</button>
+        <button class="auth-tab" id="tabRegisterBtn" type="button" role="tab" aria-selected="false">Daftar Akun</button>
+      </div>
+
+      <form id="loginForm" class="auth-form">
+        <label class="field full">
+          <span>Email <b>*</b></span>
+          <input id="loginEmail" name="email" type="email" required autocomplete="email" placeholder="contoh: andi@binus.ac.id">
+        </label>
+        <label class="field full">
+          <span>Kata sandi <b>*</b></span>
+          <input id="loginPassword" name="password" type="password" required autocomplete="current-password" placeholder="Masukkan kata sandi">
+        </label>
+        <p class="auth-error" id="loginError" role="alert" hidden></p>
+        <button class="btn btn-primary auth-submit" id="loginSubmitBtn" type="submit">Masuk ke Workspace</button>
+
+        <div class="demo-accounts-box">
+          <div class="demo-accounts-title">Isi cepat akun uji RLS (setelah <code>npm run seed</code>):</div>
+          <div class="demo-accounts-actions">
+            <button class="btn btn-quiet demo-fill-btn" type="button" data-fill-account="a">Akun A (Andi)</button>
+            <button class="btn btn-quiet demo-fill-btn" type="button" data-fill-account="b">Akun B (Budi)</button>
+          </div>
+        </div>
+      </form>
+
+      <form id="registerForm" class="auth-form" hidden>
+        <label class="field full">
+          <span>Nama lengkap <b>*</b></span>
+          <input id="registerName" name="name" required minlength="2" maxlength="80" autocomplete="name" placeholder="Contoh: Citra Dewi">
+        </label>
+        <label class="field full">
+          <span>Email <b>*</b></span>
+          <input id="registerEmail" name="email" type="email" required autocomplete="email" placeholder="contoh: citra@binus.ac.id">
+        </label>
+        <label class="field full">
+          <span>Unit / departemen <b>*</b></span>
+          <input id="registerDepartment" name="department" required minlength="2" maxlength="80" value="Campus Operations" placeholder="Contoh: Lab Komputer">
+        </label>
+        <label class="field full">
+          <span>Kata sandi (min. 8 karakter) <b>*</b></span>
+          <input id="registerPassword" name="password" type="password" required minlength="8" autocomplete="new-password" placeholder="Minimal 8 karakter">
+        </label>
+        <p class="auth-error" id="registerError" role="alert" hidden></p>
+        <button class="btn btn-primary auth-submit" id="registerSubmitBtn" type="submit">Buat Akun &amp; Masuk</button>
+      </form>
+    </div>
+  </section>
+
+  <div class="app-shell" id="appShell" hidden>
     <aside class="sidebar" id="sidebar">
       <a class="brand" href="#dashboard" aria-label="BINUS Inventory home">
         <span class="brand-mark" aria-hidden="true">B<span>+</span></span>
@@ -22,9 +81,10 @@
       <nav class="side-nav" aria-label="Navigasi utama">
         <a class="nav-item active" href="#dashboard" data-view="dashboard" aria-current="page"><span class="nav-icon" aria-hidden="true">▦</span> Dashboard</a>
         <a class="nav-item" href="#inventory" data-view="inventory"><span class="nav-icon" aria-hidden="true">▤</span> Data Inventaris</a>
+        <a class="nav-item" href="#notes" data-view="notes"><span class="nav-icon" aria-hidden="true">✎</span> Catatan Pribadi</a>
       </nav>
       <div class="sidebar-bottom">
-        <div class="help-card"><span class="help-icon">i</span><strong>Butuh bantuan?</strong><p>Pelajari cara melihat ringkasan dan mengelola inventaris kampus.</p><button class="help-link" id="sidebarHelpBtn" type="button">Lihat panduan <span aria-hidden="true">↗</span></button></div>
+        <div class="help-card"><span class="help-icon">i</span><strong>Butuh bantuan?</strong><p>Pelajari cara mengelola inventaris dan menguji isolasi catatan RLS.</p><button class="help-link" id="sidebarHelpBtn" type="button">Lihat panduan <span aria-hidden="true">↗</span></button></div>
         <div class="profile">
           <button class="profile-trigger" type="button" data-account-trigger aria-label="Buka menu akun" aria-expanded="false" aria-controls="accountMenu">
             <span class="avatar" data-profile-initials>IA</span><span class="profile-text"><strong data-profile-name>Inventory Admin</strong><span data-profile-department>Campus Operations</span></span>
@@ -38,12 +98,19 @@
       <header class="topbar">
         <button class="mobile-menu" id="mobileMenu" aria-label="Buka navigasi">☰</button>
         <div class="breadcrumbs">Workspace <span>/</span> <strong id="currentPage">Dashboard</strong></div>
-        <div class="topbar-right"><button class="top-avatar" type="button" data-account-trigger aria-label="Buka menu akun" aria-expanded="false" aria-controls="accountMenu"><span data-profile-initials>IA</span></button></div>
+        <div class="topbar-right">
+          <span class="user-pill" id="topbarUserEmail"></span>
+          <button class="btn btn-quiet logout-top-btn" id="topbarLogoutBtn" type="button">Keluar</button>
+          <button class="top-avatar" type="button" data-account-trigger aria-label="Buka menu akun" aria-expanded="false" aria-controls="accountMenu"><span data-profile-initials>IA</span></button>
+        </div>
       </header>
 
       <section class="page-heading">
-        <div><div class="eyebrow">CAMPUS OPERATIONS</div><h1 id="pageTitle" tabindex="-1">Inventory overview<span>.</span></h1><p id="pageDescription">Kelola dan pantau aset kampus dalam satu tempat.</p></div>
-        <button class="btn btn-primary" id="addItemBtn"><span class="plus">＋</span> Tambah barang</button>
+        <div><div class="eyebrow" id="pageEyebrow">CAMPUS OPERATIONS</div><h1 id="pageTitle" tabindex="-1">Inventory overview<span>.</span></h1><p id="pageDescription">Kelola dan pantau aset kampus dalam satu tempat.</p></div>
+        <div class="heading-actions">
+          <button class="btn btn-primary" id="addItemBtn"><span class="plus">＋</span> Tambah barang</button>
+          <button class="btn btn-primary" id="addNoteBtn" hidden><span class="plus">＋</span> Tambah catatan</button>
+        </div>
       </section>
 
       <section class="stats-grid" id="dashboardStats" aria-label="Ringkasan inventaris">
@@ -59,40 +126,69 @@
         <div class="table-wrap"><table><thead><tr><th>BARANG</th><th>KODE ASET</th><th>KATEGORI</th><th>LOKASI</th><th>JUMLAH</th><th>STATUS</th><th><span class="sr-only">Aksi</span></th></tr></thead><tbody id="inventoryBody"><tr><td colspan="7" class="loading-cell">Memuat data inventaris...</td></tr></tbody></table></div>
         <div class="table-footer"><span id="tableSummary" aria-live="polite">Menampilkan data inventaris</span><span class="footer-note">Campus inventory</span></div>
       </section>
+
+      <section class="notes-section" id="notesPanel" hidden aria-labelledby="notesTitle">
+        <div class="rls-banner">
+          <div>
+            <strong id="notesTitle">Catatan Pribadi Dilindungi Row Level Security (RLS)</strong>
+            <p>PostgreSQL memfilter baris tabel <code>notes</code> berdasarkan <code>app.current_user_id</code>. Akun lain tidak dapat membaca maupun mengubah catatan milik Anda.</p>
+          </div>
+          <span class="record-count" id="notesCount">0 catatan</span>
+        </div>
+
+        <div class="notes-grid" id="notesGrid">
+          <div class="notes-empty">Memuat catatan pribadi...</div>
+        </div>
+
+        <div class="rls-probe-card">
+          <div class="rls-probe-head">
+            <div>
+              <h3>Uji Akses Lintas Akun (Verifikasi RLS)</h3>
+              <p>Masukkan ID catatan (misal <code>1</code> milik Akun A) saat login sebagai Akun A maupun Akun B untuk membuktikan kebijakan RLS di database.</p>
+            </div>
+          </div>
+          <div class="rls-probe-controls">
+            <input id="probeNoteId" type="number" min="1" step="1" placeholder="ID Catatan (contoh: 1)" aria-label="ID catatan untuk uji RLS">
+            <button class="btn btn-quiet" id="probeReadBtn" type="button">Coba Baca (GET)</button>
+            <button class="btn btn-quiet" id="probeUpdateBtn" type="button">Coba Ubah (PUT)</button>
+          </div>
+          <pre class="rls-probe-output" id="probeResult" hidden></pre>
+        </div>
+      </section>
+
       <footer class="page-footer"><span>© 2026 BINUS Inventory · Prototype akademik</span><span>Campus Asset Management</span></footer>
     </main>
   </div>
 
   <div class="account-menu" id="accountMenu" hidden aria-label="Menu akun">
     <div class="account-menu-heading"><span class="avatar" data-profile-initials>IA</span><div><strong data-profile-name>Inventory Admin</strong><span data-profile-department>Campus Operations</span></div></div>
-    <button class="account-menu-action" id="editProfileBtn" type="button"><span aria-hidden="true">♙</span><span>Profil akun<small>Atur nama dan unit kerja</small></span></button>
-    <button class="account-menu-action" id="accountHelpBtn" type="button"><span aria-hidden="true">?</span><span>Panduan singkat<small>Cara menggunakan inventaris</small></span></button>
+    <button class="account-menu-action" id="editProfileBtn" type="button"><span aria-hidden="true">♙</span><span>Info akun aktif<small>Lihat detail identitas login</small></span></button>
+    <button class="account-menu-action" id="accountHelpBtn" type="button"><span aria-hidden="true">?</span><span>Panduan singkat<small>Cara menggunakan inventaris &amp; RLS</small></span></button>
+    <button class="account-menu-action danger" id="menuLogoutBtn" type="button"><span aria-hidden="true">⎋</span><span>Keluar akun<small>Akhiri sesi login saat ini</small></span></button>
   </div>
 
   <div class="modal-backdrop" id="profileModal" hidden>
     <section class="modal account-modal" role="dialog" aria-modal="true" aria-labelledby="profileTitle" aria-describedby="profileNote">
-      <div class="modal-heading"><div><div class="eyebrow">WORKSPACE PROFILE</div><h2 id="profileTitle">Profil akun</h2><p>Sesuaikan tampilan profil Anda.</p></div><button class="icon-button" type="button" data-close-account-dialog aria-label="Tutup profil">×</button></div>
+      <div class="modal-heading"><div><div class="eyebrow">ACTIVE SESSION</div><h2 id="profileTitle">Info akun aktif</h2><p>Identitas yang dipakai untuk RLS database.</p></div><button class="icon-button" type="button" data-close-account-dialog aria-label="Tutup profil">×</button></div>
       <div class="profile-preview"><span class="avatar" data-profile-initials>IA</span><div><strong data-profile-name>Inventory Admin</strong><span data-profile-department>Campus Operations</span></div></div>
-      <form id="profileForm">
-        <div class="form-grid">
-          <label class="field full"><span>Nama tampilan <b>*</b></span><input id="profileName" name="displayName" required minlength="2" maxlength="60" autocomplete="nickname" placeholder="Contoh: Inventory Admin"></label>
-          <label class="field full"><span>Unit / departemen <b>*</b></span><input id="profileDepartment" name="department" required minlength="2" maxlength="80" autocomplete="organization" placeholder="Contoh: Campus Operations"></label>
-        </div>
-        <p class="profile-note" id="profileNote">Profil tampilan ini disimpan di browser yang Anda gunakan.</p>
-        <div class="modal-actions"><button class="btn btn-quiet" type="button" data-close-account-dialog>Batal</button><button class="btn btn-primary" type="submit">Simpan profil</button></div>
-      </form>
+      <div class="session-details">
+        <div><span>ID Pengguna (RLS)</span><strong id="sessionUserId">—</strong></div>
+        <div><span>Email</span><strong id="sessionUserEmail">—</strong></div>
+      </div>
+      <p class="profile-note" id="profileNote">Token sesi disimpan aman di HttpOnly Cookie oleh server backend.</p>
+      <div class="modal-actions"><button class="btn btn-quiet" type="button" data-close-account-dialog>Tutup</button><button class="btn btn-danger" id="modalLogoutBtn" type="button">Keluar akun</button></div>
     </section>
   </div>
 
   <div class="modal-backdrop" id="helpModal" hidden>
     <section class="modal account-modal" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
-      <div class="modal-heading"><div><div class="eyebrow">QUICK GUIDE</div><h2 id="helpTitle">Panduan singkat</h2><p>Mulai kelola inventaris kampus.</p></div><button class="icon-button" type="button" data-close-account-dialog aria-label="Tutup panduan">×</button></div>
+      <div class="modal-heading"><div><div class="eyebrow">QUICK GUIDE</div><h2 id="helpTitle">Panduan singkat</h2><p>Uji persistensi dan isolasi RLS dua akun.</p></div><button class="icon-button" type="button" data-close-account-dialog aria-label="Tutup panduan">×</button></div>
       <div class="guide-list">
-        <div><span class="guide-number">1</span><div><h3>Pantau lewat Dashboard</h3><p>Lihat ringkasan status dan lima barang yang terakhir ditambahkan.</p></div></div>
-        <div><span class="guide-number">2</span><div><h3>Kelola Data Inventaris</h3><p>Cari seluruh barang, gunakan filter kategori dan status, lalu tambah, edit, atau hapus catatan inventaris.</p></div></div>
-        <div><span class="guide-number">3</span><div><h3>Sesuaikan profil</h3><p>Klik avatar atau tombol tiga titik untuk mengubah nama tampilan dan unit kerja di browser ini.</p></div></div>
+        <div><span class="guide-number">1</span><div><h3>Uji Persistensi Data</h3><p>Tambah satu barang atau catatan, klik Keluar, lalu Masuk kembali untuk membuktikan data tetap tersimpan di PostgreSQL.</p></div></div>
+        <div><span class="guide-number">2</span><div><h3>Kelola Catatan Pribadi (RLS)</h3><p>Masuk sebagai Akun A untuk membaca &amp; mengubah catatan A, lalu masuk sebagai Akun B untuk melihat isolasi RLS.</p></div></div>
+        <div><span class="guide-number">3</span><div><h3>Verifikasi Lintas Akun</h3><p>Gunakan panel Uji Akses Lintas Akun di menu Catatan Pribadi untuk mencoba GET/PUT ID catatan milik akun lain.</p></div></div>
       </div>
-      <div class="modal-actions"><button class="btn btn-quiet" type="button" data-close-account-dialog>Tutup</button><button class="btn btn-primary" id="helpInventoryBtn" type="button">Buka data inventaris</button></div>
+      <div class="modal-actions"><button class="btn btn-quiet" type="button" data-close-account-dialog>Tutup</button><button class="btn btn-primary" id="helpInventoryBtn" type="button">Buka catatan pribadi</button></div>
     </section>
   </div>
 
@@ -107,11 +203,26 @@
           <label class="field"><span>Lokasi <b>*</b></span><input id="itemLocation" name="location" maxlength="100" required placeholder="Contoh: Lab Komputer 1"><small class="field-error" id="locationError"></small></label>
           <label class="field"><span>Jumlah <b>*</b></span><input id="itemQuantity" name="quantity" type="number" min="0" max="100000" step="1" required value="1"><small class="field-error" id="quantityError"></small></label>
           <label class="field full"><span>Status <b>*</b></span><select id="itemStatus" name="status" required><option value="available">Tersedia</option><option value="borrowed">Dipinjam</option><option value="maintenance">Perlu pemeriksaan</option></select><small class="field-error" id="statusError"></small></label>
+          <label class="field full"><span>Deskripsi kegunaan (untuk pencarian AI)</span><textarea id="itemDescription" name="description" rows="2" maxlength="1000" placeholder="Contoh: Digunakan untuk presentasi kelompok, seminar, dan mengajar di kelas."></textarea><small class="field-error" id="descriptionError"></small></label>
         </div>
         <div class="modal-actions"><button type="button" class="btn btn-quiet" id="cancelModal">Batal</button><button type="submit" class="btn btn-primary" id="saveItemBtn">Simpan barang</button></div>
       </form>
     </section>
   </div>
+
+  <div class="modal-backdrop" id="noteModal" hidden>
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="noteModalTitle">
+      <div class="modal-heading"><div><div class="eyebrow">PRIVATE NOTE · RLS PROTECTED</div><h2 id="noteModalTitle">Tambah catatan</h2><p>Hanya dapat dibaca dan diubah oleh akun Anda.</p></div><button class="icon-button" id="closeNoteModal" type="button" aria-label="Tutup dialog catatan">×</button></div>
+      <form id="noteForm" novalidate>
+        <div class="form-grid">
+          <label class="field full"><span>Judul catatan <b>*</b></span><input id="noteTitleInput" name="title" maxlength="120" required placeholder="Contoh: Jadwal Peminjaman Proyektor"><small class="field-error" id="noteTitleError"></small></label>
+          <label class="field full"><span>Isi catatan <b>*</b></span><textarea id="noteContentInput" name="content" rows="5" maxlength="4000" required placeholder="Tulis catatan pribadi Anda..."></textarea><small class="field-error" id="noteContentError"></small></label>
+        </div>
+        <div class="modal-actions"><button type="button" class="btn btn-quiet" id="cancelNoteModal">Batal</button><button type="submit" class="btn btn-primary" id="saveNoteBtn">Simpan catatan</button></div>
+      </form>
+    </section>
+  </div>
+
   <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
   <div class="confirm-backdrop" id="confirmModal" hidden><section class="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle"><div class="confirm-icon">!</div><h2 id="confirmTitle">Hapus barang?</h2><p id="confirmText">Data yang dihapus tidak dapat dikembalikan.</p><div class="modal-actions"><button class="btn btn-quiet" id="cancelDelete">Batal</button><button class="btn btn-danger" id="confirmDelete">Ya, hapus</button></div></section></div>
 </body>

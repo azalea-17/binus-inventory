@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: 'BINUS Inventory Dashboards'
+    orgId: 1
+    folder: 'BINUS Inventory'
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 15
+    options:
+      path: /etc/grafana/dashboards

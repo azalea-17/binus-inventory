@@ -56,9 +56,20 @@ try {
     Assert-Test -TestName "3. Backend API & PostgreSQL Health (/api/health)" -Condition $false -Details $_.Exception.Message
 }
 
+# 3b. Login untuk endpoint terproteksi (/api/items)
+$authHeaders = @{}
+try {
+    $loginBody = @{ email = "andi@binus.ac.id"; password = "PasswordA123!" } | ConvertTo-Json
+    $loginRes = Invoke-RestMethod -Uri "$BaseUrl/api/auth/login" -Method Post -Body $loginBody -ContentType "application/json" -TimeoutSec 5
+    $authHeaders = @{ Authorization = "Bearer $($loginRes.token)" }
+    Assert-Test -TestName "3b. Login Akun A (/api/auth/login)" -Condition ([bool]$loginRes.token)
+} catch {
+    Assert-Test -TestName "3b. Login Akun A (/api/auth/login)" -Condition $false -Details "Jalankan seed terlebih dahulu: $($_.Exception.Message)"
+}
+
 # 4. Fetch All Items (GET /api/items)
 try {
-    $res = Invoke-RestMethod -Uri "$BaseUrl/api/items" -Method Get -TimeoutSec 5
+    $res = Invoke-RestMethod -Uri "$BaseUrl/api/items" -Method Get -Headers $authHeaders -TimeoutSec 5
     Assert-Test -TestName "4. GET /api/items (Daftar inventaris)" -Condition ($res -is [System.Array])
 } catch {
     Assert-Test -TestName "4. GET /api/items (Daftar inventaris)" -Condition $false -Details $_.Exception.Message
@@ -75,7 +86,7 @@ try {
         status = "unknown_status"
     } | ConvertTo-Json
 
-    $res = Invoke-RestMethod -Uri "$BaseUrl/api/items" -Method Post -Body $invalidBody -ContentType "application/json" -TimeoutSec 5
+    $res = Invoke-RestMethod -Uri "$BaseUrl/api/items" -Method Post -Headers $authHeaders -Body $invalidBody -ContentType "application/json" -TimeoutSec 5
     Assert-Test -TestName "5. Strict Input Validation (Menolak data invalid)" -Condition $false -Details "Server menerima payload tidak valid"
 } catch {
     $statusCode = $_.Exception.Response.StatusCode.value__
@@ -95,7 +106,7 @@ try {
         status = "available"
     } | ConvertTo-Json
 
-    $res = Invoke-RestMethod -Uri "$BaseUrl/api/items" -Method Post -Body $validBody -ContentType "application/json" -TimeoutSec 5
+    $res = Invoke-RestMethod -Uri "$BaseUrl/api/items" -Method Post -Headers $authHeaders -Body $validBody -ContentType "application/json" -TimeoutSec 5
     $createdId = $res.id
     Assert-Test -TestName "6. POST /api/items (Tambah barang baru valid - HTTP 201)" -Condition ($createdId -ne $null -and $res.code -eq $randomCode)
 } catch {
@@ -114,7 +125,7 @@ if ($createdId) {
             status = "borrowed"
         } | ConvertTo-Json
 
-        $res = Invoke-RestMethod -Uri "$BaseUrl/api/items/$createdId" -Method Put -Body $updateBody -ContentType "application/json" -TimeoutSec 5
+        $res = Invoke-RestMethod -Uri "$BaseUrl/api/items/$createdId" -Method Put -Headers $authHeaders -Body $updateBody -ContentType "application/json" -TimeoutSec 5
         Assert-Test -TestName "7. PUT /api/items/$createdId (Perbarui barang - HTTP 200)" -Condition ($res.quantity -eq 8 -and $res.status -eq "borrowed")
     } catch {
         Assert-Test -TestName "7. PUT /api/items/$createdId (Perbarui barang - HTTP 200)" -Condition $false -Details $_.Exception.Message
@@ -122,7 +133,7 @@ if ($createdId) {
 
     # 8. Valid CRUD Flow: Hapus Barang (DELETE /api/items/:id)
     try {
-        $res = Invoke-WebRequest -Uri "$BaseUrl/api/items/$createdId" -Method Delete -TimeoutSec 5 -UseBasicParsing
+        $res = Invoke-WebRequest -Uri "$BaseUrl/api/items/$createdId" -Method Delete -Headers $authHeaders -TimeoutSec 5 -UseBasicParsing
         Assert-Test -TestName "8. DELETE /api/items/$createdId (Hapus barang - HTTP 204)" -Condition ($res.StatusCode -eq 204)
     } catch {
         Assert-Test -TestName "8. DELETE /api/items/$createdId (Hapus barang - HTTP 204)" -Condition $false -Details $_.Exception.Message
