@@ -82,6 +82,7 @@
         <a class="nav-item active" href="#dashboard" data-view="dashboard" aria-current="page"><span class="nav-icon" aria-hidden="true">▦</span> Dashboard</a>
         <a class="nav-item" href="#inventory" data-view="inventory"><span class="nav-icon" aria-hidden="true">▤</span> Data Inventaris</a>
         <a class="nav-item" href="#notes" data-view="notes"><span class="nav-icon" aria-hidden="true">✎</span> Catatan Pribadi</a>
+        <button class="nav-item nav-ai-trigger" id="sidebarAiBtn" type="button"><span class="nav-icon" aria-hidden="true">⊞</span> Rekomendasi Barang</button>
       </nav>
       <div class="sidebar-bottom">
         <div class="help-card"><span class="help-icon">i</span><strong>Butuh bantuan?</strong><p>Pelajari cara mengelola inventaris dan menguji isolasi catatan RLS.</p><button class="help-link" id="sidebarHelpBtn" type="button">Lihat panduan <span aria-hidden="true">↗</span></button></div>
@@ -108,6 +109,7 @@
       <section class="page-heading">
         <div><div class="eyebrow" id="pageEyebrow">CAMPUS OPERATIONS</div><h1 id="pageTitle" tabindex="-1">Inventory overview<span>.</span></h1><p id="pageDescription">Kelola dan pantau aset kampus dalam satu tempat.</p></div>
         <div class="heading-actions">
+          <button class="btn btn-quiet" id="headingAiBtn" type="button">Susun daftar barang</button>
           <button class="btn btn-primary" id="addItemBtn"><span class="plus">＋</span> Tambah barang</button>
           <button class="btn btn-primary" id="addNoteBtn" hidden><span class="plus">＋</span> Tambah catatan</button>
         </div>
@@ -222,6 +224,116 @@
       </form>
     </section>
   </div>
+
+  <dialog class="ai-drawer" id="aiDrawer" closedby="any" aria-labelledby="aiDrawerTitle">
+    <div class="ai-drawer-shell">
+      <header class="ai-drawer-header">
+        <div class="ai-drawer-heading">
+          <h2 id="aiDrawerTitle">Rekomendasi perlengkapan</h2>
+          <p class="ai-drawer-subtitle">Cocokkan agenda kegiatan kampus dengan stok inventaris yang tercatat.</p>
+          <div class="ai-status-row">
+            <span class="ai-status-tag" id="aiStatusPill">Memeriksa layanan...</span>
+            <span class="ai-index-meta" id="aiIndexMeta"></span>
+          </div>
+        </div>
+        <div class="ai-header-actions">
+          <button class="btn btn-quiet ai-reset-btn" id="aiResetBtn" type="button">Atur ulang</button>
+          <button class="icon-button ai-close-btn" id="closeAiDrawerBtn" type="button" aria-label="Tutup panel rekomendasi">×</button>
+        </div>
+      </header>
+
+      <div class="ai-drawer-body" id="aiDrawerBody">
+        <form id="aiAgendaForm" class="ai-agenda-form" novalidate>
+          <label class="field full" for="aiAgendaInput">
+            <span>Agenda kegiatan kampus <b>*</b></span>
+            <textarea id="aiAgendaInput" name="agenda" rows="3" maxlength="1000" required autofocus placeholder="Contoh: Presentasi kelompok pagi di ruang 401, liputan video UKM jam 14.00, lalu belajar lab malam"></textarea>
+            <small class="field-error" id="aiAgendaError"></small>
+          </label>
+
+          <div class="ai-presets">
+            <span class="ai-presets-label">Contoh cepat:</span>
+            <div class="ai-preset-row" aria-label="Contoh agenda cepat">
+              <button class="ai-preset-btn" type="button" data-ai-preset="Presentasi kelompok pagi di ruang 401, liputan video UKM di luar ruangan jam 14.00, lalu belajar di lab malam">Presentasi, video UKM, dan lab malam</button>
+              <button class="ai-preset-btn" type="button" data-ai-preset="Seminar organisasi mahasiswa 40 peserta di auditorium dan rapat evaluasi divisi">Seminar 40 peserta</button>
+              <button class="ai-preset-btn" type="button" data-ai-preset="Praktikum IoT Arduino dan coding lab untuk 15 mahasiswa di Lab Komputer">Praktikum IoT (15 mahasiswa)</button>
+            </div>
+          </div>
+
+          <div class="ai-options-grid">
+            <div class="ai-checks">
+              <label class="ai-check" for="aiIncludeNotes">
+                <input id="aiIncludeNotes" type="checkbox">
+                <span>Sertakan catatan pribadi (RLS) <em id="aiNotesHint">(0 catatan)</em></span>
+              </label>
+              <label class="ai-check" for="aiOnlyAvailable">
+                <input id="aiOnlyAvailable" type="checkbox">
+                <span>Hanya tampilkan barang tersedia</span>
+              </label>
+            </div>
+            <label class="ai-participants-field" for="aiParticipantsInput">
+              <span>Peserta (opsional)</span>
+              <input id="aiParticipantsInput" type="number" min="1" max="5000" step="1" placeholder="25">
+            </label>
+          </div>
+
+          <div class="ai-form-submit-row">
+            <button class="btn btn-primary ai-submit-btn" id="aiSubmitBtn" type="submit">Cari perlengkapan</button>
+          </div>
+        </form>
+
+        <div class="ai-alert error" id="aiErrorBanner" role="alert" hidden></div>
+        <div class="ai-alert info" id="aiFallbackBanner" role="status" hidden></div>
+
+        <div class="ai-loading" id="aiLoadingState" role="status" aria-live="polite" hidden>
+          <span class="ai-loading-bar" aria-hidden="true"></span>
+          <div>
+            <strong>Menyusun daftar perlengkapan...</strong>
+            <p>Memeriksa kecocokan agenda dan ketersediaan stok di inventaris kampus.</p>
+          </div>
+        </div>
+
+        <section class="ai-results" id="aiResultsArea" aria-live="polite" hidden>
+          <div class="ai-summary-panel" id="aiSummaryCard">
+            <div class="ai-summary-top">
+              <div class="ai-summary-badges">
+                <span class="ai-readiness-tag" id="aiReadinessBadge"></span>
+                <span class="ai-meta-tag" id="aiRetrievalMeta"></span>
+              </div>
+              <button class="btn btn-quiet ai-save-note-btn" id="aiSaveToNotesBtn" type="button">Simpan ke catatan</button>
+            </div>
+            <p class="ai-summary-text" id="aiSummaryText"></p>
+            <div class="ai-context-row" id="aiContextBadges" hidden></div>
+          </div>
+
+          <div class="ai-refinement-log" id="aiConversationLog" hidden></div>
+          <div class="ai-activities" id="aiActivitiesContainer"></div>
+
+          <section class="ai-extra-panel" id="aiMissingSection" hidden>
+            <h3>Perlengkapan di luar inventaris kampus</h3>
+            <ul class="ai-extra-list" id="aiMissingList"></ul>
+          </section>
+
+          <section class="ai-extra-panel" id="aiTipsSection" hidden>
+            <h3>Catatan persiapan</h3>
+            <ul class="ai-extra-list" id="aiTipsList"></ul>
+          </section>
+        </section>
+      </div>
+
+      <footer class="ai-refine-footer" id="aiRefineBar" hidden>
+        <div class="ai-preset-row ai-refine-presets" aria-label="Saran penyesuaian cepat">
+          <button class="ai-preset-btn subtle" type="button" data-ai-refine="Saya sudah punya laptop">Sudah punya laptop</button>
+          <button class="ai-preset-btn subtle" type="button" data-ai-refine="Buat daftar lebih ringkas dan mudah dibawa">Buat lebih ringkas</button>
+          <button class="ai-preset-btn subtle" type="button" data-ai-refine="Hanya tampilkan barang yang tersedia saja">Hanya tersedia</button>
+        </div>
+        <form id="aiRefineForm" class="ai-refine-form">
+          <label class="sr-only" for="aiRefineInput">Instruksi penyesuaian daftar perlengkapan</label>
+          <input id="aiRefineInput" type="text" maxlength="500" placeholder="Sesuaikan daftar (misal: sudah bawa laptop, buat lebih ringkas)...">
+          <button class="btn btn-primary" id="aiRefineBtn" type="submit">Terapkan</button>
+        </form>
+      </footer>
+    </div>
+  </dialog>
 
   <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
   <div class="confirm-backdrop" id="confirmModal" hidden><section class="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle"><div class="confirm-icon">!</div><h2 id="confirmTitle">Hapus barang?</h2><p id="confirmText">Data yang dihapus tidak dapat dikembalikan.</p><div class="modal-actions"><button class="btn btn-quiet" id="cancelDelete">Batal</button><button class="btn btn-danger" id="confirmDelete">Ya, hapus</button></div></section></div>

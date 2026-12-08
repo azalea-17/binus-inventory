@@ -25,3 +25,20 @@ test('renders valid Prometheus counter, histogram, and process CPU/RAM metrics',
   assert.match(output, /process_resident_memory_bytes [0-9]+/);
   assert.match(output, /nodejs_heap_size_used_bytes [0-9]+/);
 });
+
+test('renders AI request counters, latency histograms, and error counters', () => {
+  const registry = createMetricsRegistry();
+  registry.observeAiRequest('recommend', 'gemini-rag', 'success', 0.42);
+  registry.observeAiRequest('recommend', 'hybrid-local', 'fallback', 0.08);
+  registry.observeAiError('recommend', 'rate_limited');
+
+  const output = registry.renderPrometheusMetrics();
+  assert.match(output, /# TYPE ai_requests_total counter/);
+  assert.match(output, /ai_requests_total\{endpoint="recommend",mode="gemini-rag",status="success"\} 1/);
+  assert.match(output, /ai_requests_total\{endpoint="recommend",mode="hybrid-local",status="fallback"\} 1/);
+  assert.match(output, /# TYPE ai_request_duration_seconds histogram/);
+  assert.match(output, /ai_request_duration_seconds_bucket\{endpoint="recommend",mode="gemini-rag",le="0\.5"\} 1/);
+  assert.match(output, /ai_request_duration_seconds_count\{endpoint="recommend",mode="gemini-rag"\} 1/);
+  assert.match(output, /# TYPE ai_errors_total counter/);
+  assert.match(output, /ai_errors_total\{endpoint="recommend",reason="rate_limited"\} 1/);
+});

@@ -1,3 +1,4 @@
+import { reindexAllItems } from './ai.js';
 import { hashPassword } from './auth.js';
 import { createPool, initializeDatabase, withUserRls } from './db.js';
 
@@ -182,6 +183,9 @@ try {
       insertedNotes += created;
     }
     console.log(`${insertedNotes} catatan pribadi uji (RLS) ditambahkan.`);
+
+    const reindexSummary = await reindexAllItems(pool, { onlyStale: true });
+    console.log(`${reindexSummary.indexed}/${reindexSummary.total} embedding pgvector (${reindexSummary.embeddingModel}) disinkronkan.`);
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;

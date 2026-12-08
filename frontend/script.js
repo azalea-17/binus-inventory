@@ -14,6 +14,9 @@
  * POST   /api/items                 -> created item JSON
  * PUT    /api/items/:id             -> updated item JSON
  * DELETE /api/items/:id             -> 204
+ * GET    /api/ai/status             -> { configured, mode, provider, generationModel, embeddingModel, indexedItems, totalItems }
+ * POST   /api/ai/recommend          -> grounded equipment recommendations (pgvector + Gemini / hybrid-local + RLS notes)
+ * POST   /api/ai/reindex            -> reindex item embeddings in pgvector
  * GET    /api/health                -> { status, database }
  */
 const API_BASE = '/api';
@@ -42,6 +45,13 @@ let accountDialogTrigger = null;
 let searchTerm = '';
 let categoryValue = '';
 let statusValue = '';
+const aiState = {
+  status: null,
+  agenda: '',
+  history: [],
+  lastResult: null,
+  busy: false
+};
 const $ = id => document.getElementById(id);
 
 function readDemoItems() {
@@ -318,6 +328,7 @@ function renderItems() {
 
 function renderNotes() {
   $('notesCount').textContent = `${notes.length} catatan`;
+  updateAiNotesHint();
   if (!notes.length) {
     $('notesGrid').innerHTML = '<div class="notes-empty">Belum ada catatan pribadi untuk akun ini. Klik <strong>+ Tambah catatan</strong> untuk membuat catatan yang dilindungi RLS.</div>';
     return;
@@ -626,6 +637,8 @@ async function handleRegister(event) {
 async function handleLogout() {
   closeAccountMenu();
   closeAccountDialog();
+  closeAiDrawer();
+  resetAiSession();
   try {
     await apiRequest('/auth/logout', { method: 'POST' });
   } catch (_) {}
@@ -635,6 +648,415 @@ async function handleLogout() {
   $('probeResult').hidden = true;
   showAuthView('login');
   toast('Berhasil keluar', 'Sesi ditutup. Masuk kembali untuk melihat data yang tersimpan.');
+}
+
+function updateAiNotesHint() {
+  const hint = $('aiNotesHint');
+  if (hint) hint.textContent = `(${notes.length} catatan)`;
+}
+
+function renderAiStatusBadge(status) {
+  const pill = $('aiStatusPill');
+  const meta = $('aiIndexMeta');
+  if (!pill || !meta) return;
+  if (!status) {
+    pill.textContent = 'Status layanan belum tersedia';
+    pill.className = 'ai-status-tag';
+    meta.textContent = '';
+    return;
+  }
+  const isGemini = Boolean(status.configured);
+  pill.textContent = isGemini ? `Gemini (${status.generationModel})` : 'Mode pencarian lokal';
+  pill.className = `ai-status-tag ${isGemini ? 'gemini' : 'local'}`;
+  meta.textContent = `${status.indexedItems ?? 0}/${status.totalItems ?? 0} aset terindeks`;
+}
+
+async function loadAiStatus() {
+  try {
+    const status = await apiRequest('/ai/status');
+    aiState.status = status;
+    renderAiStatusBadge(status);
+  } catch (error) {
+    if (error.status === 401) return;
+    renderAiStatusBadge(null);
+  }
+}
+
+function openAiDrawer() {
+  const drawer = $('aiDrawer');
+  if (!drawer) return;
+  closeAccountMenu();
+  $('sidebar').classList.remove('open');
+  updateAiNotesHint();
+  if (!drawer.open) drawer.showModal();
+  loadAiStatus();
+}
+
+function closeAiDrawer() {
+  const drawer = $('aiDrawer');
+  if (drawer?.open) drawer.close();
+}
+
+function resetAiSession() {
+  aiState.agenda = '';
+  aiState.history = [];
+  aiState.lastResult = null;
+  aiState.busy = false;
+  $('aiAgendaForm')?.reset();
+  $('aiAgendaError').textContent = '';
+  $('aiAgendaInput')?.removeAttribute('aria-invalid');
+  $('aiErrorBanner').hidden = true;
+  $('aiFallbackBanner').hidden = true;
+  $('aiLoadingState').hidden = true;
+  $('aiResultsArea').hidden = true;
+  $('aiRefineBar').hidden = true;
+  $('aiConversationLog').hidden = true;
+  $('aiRefineInput').value = '';
+}
+
+function setAiBusy(busy) {
+  aiState.busy = busy;
+  $('aiLoadingState').hidden = !busy;
+  $('aiSubmitBtn').disabled = busy;
+  $('aiSubmitBtn').textContent = busy ? 'Menyusun daftar...' : 'Cari perlengkapan';
+  $('aiRefineBtn').disabled = busy;
+  $('aiRefineBtn').textContent = busy ? 'Memproses...' : 'Terapkan';
+}
+
+function getLiveItemRecord(recItem) {
+  const live = items.find(entry => Number(entry.id) === Number(recItem.id));
+  return live ? { ...recItem, ...live } : recItem;
+}
+
+function renderAiRecommendationRow(rec) {
+  const liveItem = getLiveItemRecord(rec.item);
+  const statusInfo = STATUS[liveItem.status] || STATUS.available;
+  const isAvailable = liveItem.status === 'available' && Number(liveItem.quantity) > 0;
+  const priorityLabel = rec.priority === 'wajib' ? 'Wajib' : rec.priority === 'opsional' ? 'Opsional' : 'Disarankan';
+
+  const pairedHtml = Array.isArray(rec.pairedAccessories) && rec.pairedAccessories.length > 0
+    ? `<div class="ai-paired-row">
+        <span class="ai-paired-label">Pendamping:</span>
+        ${rec.pairedAccessories.map(p => {
+          const livePaired = getLiveItemRecord(p.item);
+          const pStatus = STATUS[livePaired.status] || STATUS.available;
+          return `<button class="ai-paired-btn" type="button" data-ai-locate="${escapeHTML(livePaired.code)}" title="${escapeHTML(p.reason || livePaired.name)}">
+            <span>${escapeHTML(livePaired.name)}</span>
+            <span class="status-pill ${pStatus.className}">${pStatus.label}</span>
+          </button>`;
+        }).join('')}
+      </div>`
+    : '';
+
+  let altHtml = '';
+  if (!isAvailable && rec.alternativeItem) {
+    const liveAlt = getLiveItemRecord(rec.alternativeItem);
+    const altAvailable = liveAlt.status === 'available' && Number(liveAlt.quantity) > 0;
+    altHtml = `<div class="ai-alt-box">
+      <div>
+        <strong>Alternatif tersedia: ${escapeHTML(liveAlt.name)} (${escapeHTML(liveAlt.code)})</strong>
+        <span>${escapeHTML(rec.alternativeReason || `Tersedia ${liveAlt.quantity} unit di ${liveAlt.location}.`)}</span>
+      </div>
+      ${altAvailable
+        ? `<button class="btn btn-primary ai-action-btn" type="button" data-ai-borrow="${escapeHTML(liveAlt.id)}">Pinjam alternatif</button>`
+        : `<button class="btn btn-quiet ai-action-btn" type="button" data-ai-locate="${escapeHTML(liveAlt.code)}">Lihat</button>`}
+    </div>`;
+  }
+
+  return `<article class="ai-item-row" data-ai-item-id="${escapeHTML(liveItem.id)}">
+    <div class="ai-item-top">
+      <div>
+        <h4 class="ai-item-title">${escapeHTML(liveItem.name)}</h4>
+        <div class="ai-item-meta">${escapeHTML(liveItem.code)} · ${escapeHTML(liveItem.location)} · Stok ${Number(liveItem.quantity).toLocaleString('id-ID')} unit · Kebutuhan ${Number(rec.recommendedQuantity || 1)} unit</div>
+      </div>
+      <div class="ai-item-tags">
+        <span class="ai-priority-tag ${escapeHTML(rec.priority || 'disarankan')}">${priorityLabel}</span>
+        <span class="status-pill ${statusInfo.className}">${statusInfo.label}</span>
+      </div>
+    </div>
+    <p class="ai-item-reason">${escapeHTML(rec.reason || '')}</p>
+    ${rec.availabilityNote ? `<p class="ai-item-avail">${escapeHTML(rec.availabilityNote)}</p>` : ''}
+    ${pairedHtml}
+    ${altHtml}
+    <div class="ai-item-actions">
+      ${isAvailable ? `<button class="btn btn-primary ai-action-btn" type="button" data-ai-borrow="${escapeHTML(liveItem.id)}">Pinjam</button>` : ''}
+      <button class="btn btn-quiet ai-action-btn" type="button" data-ai-locate="${escapeHTML(liveItem.code)}">Lihat di inventaris</button>
+      <button class="btn btn-quiet ai-action-btn" type="button" data-ai-already-have="${escapeHTML(liveItem.name)}">Sudah punya</button>
+    </div>
+  </article>`;
+}
+
+function renderAiResult(result) {
+  aiState.lastResult = result;
+  $('aiErrorBanner').hidden = true;
+
+  const fallbackEl = $('aiFallbackBanner');
+  if (result.fallbackReason) {
+    fallbackEl.textContent = result.fallbackReason;
+    fallbackEl.hidden = false;
+  } else {
+    fallbackEl.hidden = true;
+  }
+
+  const readiness = result.readiness || { status: 'attention', label: 'Ringkasan kesiapan' };
+  $('aiReadinessBadge').textContent = readiness.label;
+  $('aiReadinessBadge').className = `ai-readiness-tag ${escapeHTML(readiness.status || 'partial')}`;
+  $('aiRetrievalMeta').textContent = result.mode === 'gemini-rag' ? 'Sumber: Gemini + inventaris' : 'Sumber: Pencarian lokal';
+  $('aiSummaryText').textContent = result.summary || result.assistantReply || '';
+
+  const contextTags = [];
+  if (result.usedNotesCount > 0) {
+    contextTags.push(`Catatan pribadi (${result.usedNotesCount}): ${(result.usedNotesTitles || []).slice(0, 2).join(', ')}`);
+  }
+  if (Array.isArray(result.refinementsApplied)) {
+    for (const tag of result.refinementsApplied) {
+      if (!tag.toLowerCase().includes('catatan pribadi')) contextTags.push(tag);
+    }
+  }
+  const contextEl = $('aiContextBadges');
+  if (contextTags.length > 0) {
+    contextEl.innerHTML = contextTags.map(tag => `<span class="ai-context-tag">${escapeHTML(tag)}</span>`).join('');
+    contextEl.hidden = false;
+  } else {
+    contextEl.innerHTML = '';
+    contextEl.hidden = true;
+  }
+
+  const refinements = aiState.history.filter(turn => turn.role === 'user').slice(1);
+  const logEl = $('aiConversationLog');
+  if (refinements.length > 0) {
+    logEl.innerHTML = `<div class="ai-refinement-log-title">Penyesuaian yang diterapkan</div>${refinements.map(turn => `<div class="ai-refinement-item">${escapeHTML(turn.text)}</div>`).join('')}`;
+    logEl.hidden = false;
+  } else {
+    logEl.innerHTML = '';
+    logEl.hidden = true;
+  }
+
+  const activities = Array.isArray(result.activities) && result.activities.length > 0
+    ? result.activities
+    : [{ title: 'Perlengkapan yang disarankan', timeHint: '', summary: '', items: result.recommendations || [] }];
+
+  const totalItems = activities.reduce((sum, act) => sum + (act.items?.length || 0), 0);
+  if (totalItems === 0) {
+    $('aiActivitiesContainer').innerHTML = `
+      <section class="ai-activity-panel">
+        <div class="ai-empty-panel">
+          <strong>Tidak ada barang inventaris yang cocok</strong>
+          <p>Matikan filter "Hanya tampilkan barang tersedia", kurangi pengecualian, atau tambahkan aset baru di menu Data Inventaris.</p>
+        </div>
+      </section>`;
+  } else {
+    $('aiActivitiesContainer').innerHTML = activities.map((act, idx) => `
+      <section class="ai-activity-panel">
+        <div class="ai-activity-head">
+          <div>
+            <h3>${idx + 1}. ${escapeHTML(act.title || 'Aktivitas kampus')}</h3>
+            ${act.summary ? `<p>${escapeHTML(act.summary)}</p>` : ''}
+          </div>
+          ${act.timeHint ? `<span class="ai-time-tag">${escapeHTML(act.timeHint)}</span>` : ''}
+        </div>
+        <div class="ai-item-list">
+          ${act.items && act.items.length
+            ? act.items.map(renderAiRecommendationRow).join('')
+            : '<div class="ai-empty-panel"><p>Tidak ada barang inventaris yang spesifik untuk sesi ini.</p></div>'}
+        </div>
+      </section>
+    `).join('');
+  }
+
+  if (Array.isArray(result.missingEquipment) && result.missingEquipment.length > 0) {
+    $('aiMissingList').innerHTML = result.missingEquipment
+      .map(eq => `<li><strong>${escapeHTML(eq.name)}:</strong> ${escapeHTML(eq.reason)}</li>`)
+      .join('');
+    $('aiMissingSection').hidden = false;
+  } else {
+    $('aiMissingSection').hidden = true;
+  }
+
+  if (Array.isArray(result.preparationTips) && result.preparationTips.length > 0) {
+    $('aiTipsList').innerHTML = result.preparationTips
+      .map(tip => `<li>${escapeHTML(tip)}</li>`)
+      .join('');
+    $('aiTipsSection').hidden = false;
+  } else {
+    $('aiTipsSection').hidden = true;
+  }
+
+  $('aiResultsArea').hidden = false;
+  $('aiRefineBar').hidden = false;
+  const drawerBody = $('aiDrawerBody');
+  drawerBody.scrollTop = Math.max(0, $('aiResultsArea').offsetTop - 16);
+}
+
+async function requestAiRecommendation({ agenda, refinement = '' }) {
+  if (aiState.busy) return;
+  const cleanAgenda = String(agenda || '').trim();
+  const agendaInput = $('aiAgendaInput');
+  const agendaErr = $('aiAgendaError');
+
+  agendaErr.textContent = '';
+  agendaInput.removeAttribute('aria-invalid');
+  $('aiErrorBanner').hidden = true;
+
+  if (cleanAgenda.length < 5 || cleanAgenda.length > 1000) {
+    agendaInput.setAttribute('aria-invalid', 'true');
+    agendaErr.textContent = 'Deskripsi agenda kampus harus 5-1000 karakter.';
+    agendaInput.focus();
+    return;
+  }
+
+  const participantsRaw = $('aiParticipantsInput').value.trim();
+  let participants;
+  if (participantsRaw !== '') {
+    const parsed = Number(participantsRaw);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 5000) {
+      $('aiErrorBanner').textContent = 'Jumlah peserta harus bilangan bulat antara 1 sampai 5.000.';
+      $('aiErrorBanner').hidden = false;
+      $('aiParticipantsInput').focus();
+      return;
+    }
+    participants = parsed;
+  }
+
+  const includeNotes = $('aiIncludeNotes').checked;
+  const onlyAvailable = $('aiOnlyAvailable').checked;
+
+  if (!refinement) {
+    aiState.agenda = cleanAgenda;
+    aiState.history = [];
+  }
+
+  const priorHistory = aiState.history.slice(-8);
+  const payload = {
+    agenda: aiState.agenda || cleanAgenda,
+    includeNotes,
+    onlyAvailable,
+    maxItems: 8,
+    ...(participants ? { participants } : {}),
+    ...(refinement ? { refinement } : {}),
+    ...(priorHistory.length > 0 ? { history: priorHistory } : {})
+  };
+
+  setAiBusy(true);
+  try {
+    const result = await apiRequest('/ai/recommend', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+
+    aiState.history.push({ role: 'user', text: refinement || cleanAgenda });
+    aiState.history.push({ role: 'assistant', text: result.assistantReply || result.summary });
+    if (aiState.history.length > 10) aiState.history = aiState.history.slice(-10);
+
+    renderAiResult(result);
+    if (refinement) $('aiRefineInput').value = '';
+    loadAiStatus();
+  } catch (error) {
+    if (error.status === 401) {
+      closeAiDrawer();
+      return;
+    }
+    $('aiErrorBanner').textContent = error.status === 429
+      ? `Batas permintaan tercapai: ${error.message}`
+      : `Gagal memproses rekomendasi: ${error.message}`;
+    $('aiErrorBanner').hidden = false;
+  } finally {
+    setAiBusy(false);
+  }
+}
+
+async function borrowRecommendedItem(itemId, buttonEl) {
+  const item = items.find(entry => String(entry.id) === String(itemId));
+  if (!item) {
+    toast('Barang tidak ditemukan', 'Muat ulang data inventaris terlebih dahulu.', 'error');
+    return;
+  }
+  if (item.status !== 'available') {
+    toast('Tidak tersedia', `${item.name} saat ini berstatus ${STATUS[item.status]?.label || item.status}.`, 'error');
+    return;
+  }
+
+  const originalText = buttonEl.textContent;
+  buttonEl.disabled = true;
+  buttonEl.textContent = 'Memproses...';
+  try {
+    await apiRequest(`/items/${encodeURIComponent(item.id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        name: item.name,
+        code: item.code,
+        category: item.category,
+        location: item.location,
+        quantity: item.quantity,
+        status: 'borrowed',
+        description: item.description || ''
+      })
+    });
+    await loadItems({ quiet: true });
+    if (aiState.lastResult) renderAiResult(aiState.lastResult);
+    toast('Barang dipinjam', `${item.name} (${item.code}) ditandai sebagai Dipinjam.`);
+  } catch (error) {
+    toast('Gagal meminjam barang', error.message, 'error');
+    buttonEl.disabled = false;
+    buttonEl.textContent = originalText;
+  }
+}
+
+function locateItemInInventory(code) {
+  closeAiDrawer();
+  searchTerm = code;
+  categoryValue = '';
+  statusValue = '';
+  $('searchInput').value = code;
+  $('categoryFilter').value = '';
+  $('statusFilter').value = '';
+  location.hash = 'inventory';
+  showView({ focus: true });
+}
+
+async function saveKitToNotes() {
+  if (!aiState.lastResult) return;
+  const result = aiState.lastResult;
+  const title = `Daftar Perlengkapan: ${result.agenda}`.slice(0, 118);
+  const lines = [
+    `Agenda: ${result.agenda}`,
+    `Ringkasan: ${result.summary}`,
+    ''
+  ];
+
+  const activities = Array.isArray(result.activities) && result.activities.length
+    ? result.activities
+    : [{ title: 'Perlengkapan', items: result.recommendations || [] }];
+
+  for (const act of activities) {
+    lines.push(`[${act.title}]`);
+    for (const rec of act.items || []) {
+      const statusLabel = STATUS[rec.item.status]?.label || rec.item.status;
+      lines.push(`- ${rec.item.name} (${rec.item.code}, ${rec.recommendedQuantity} unit, ${statusLabel}): ${rec.reason}`);
+      if (rec.alternativeItem) {
+        lines.push(`  * Alternatif tersedia: ${rec.alternativeItem.name} (${rec.alternativeItem.code})`);
+      }
+    }
+    lines.push('');
+  }
+
+  const content = lines.join('\n').trim().slice(0, 3950);
+  const btn = $('aiSaveToNotesBtn');
+  btn.disabled = true;
+  btn.textContent = 'Menyimpan...';
+  try {
+    await apiRequest('/notes', {
+      method: 'POST',
+      body: JSON.stringify({ title, content })
+    });
+    await loadNotes({ quiet: true });
+    toast('Disimpan ke catatan', 'Daftar perlengkapan tersimpan di Catatan Pribadi (RLS).');
+  } catch (error) {
+    toast('Gagal menyimpan catatan', error.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Simpan ke catatan';
+  }
 }
 
 async function bootstrap() {
@@ -749,6 +1171,79 @@ document.addEventListener('keydown', event => {
     if (!$('profileModal').hidden || !$('helpModal').hidden) closeAccountDialog();
     if (!$('accountMenu').hidden) closeAccountMenu({ restoreFocus: true });
     $('sidebar').classList.remove('open');
+  }
+});
+
+[$('sidebarAiBtn'), $('headingAiBtn')].forEach(btn => {
+  btn?.addEventListener('click', openAiDrawer);
+});
+$('closeAiDrawerBtn')?.addEventListener('click', closeAiDrawer);
+$('aiResetBtn')?.addEventListener('click', () => {
+  resetAiSession();
+  $('aiAgendaInput')?.focus();
+});
+
+// Fallback for browsers without native <dialog closedby="any"> light-dismiss.
+if (!('closedBy' in HTMLDialogElement.prototype)) {
+  const drawer = $('aiDrawer');
+  if (drawer) {
+    const isOutside = e => {
+      const r = drawer.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    drawer.addEventListener('pointerdown', e => { pressedOutside = isOutside(e); });
+    drawer.addEventListener('pointerup', e => { if (pressedOutside && isOutside(e)) drawer.close(); });
+  }
+}
+
+document.querySelectorAll('[data-ai-preset]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    $('aiAgendaInput').value = btn.dataset.aiPreset;
+    $('aiAgendaInput').focus();
+  });
+});
+
+document.querySelectorAll('[data-ai-refine]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const text = btn.dataset.aiRefine;
+    if (!text) return;
+    $('aiRefineInput').value = text;
+    requestAiRecommendation({ agenda: aiState.agenda || $('aiAgendaInput').value, refinement: text });
+  });
+});
+
+$('aiAgendaForm')?.addEventListener('submit', event => {
+  event.preventDefault();
+  requestAiRecommendation({ agenda: $('aiAgendaInput').value });
+});
+
+$('aiRefineForm')?.addEventListener('submit', event => {
+  event.preventDefault();
+  const refinement = $('aiRefineInput').value.trim();
+  if (!refinement) return;
+  requestAiRecommendation({ agenda: aiState.agenda || $('aiAgendaInput').value, refinement });
+});
+
+$('aiSaveToNotesBtn')?.addEventListener('click', saveKitToNotes);
+
+$('aiActivitiesContainer')?.addEventListener('click', event => {
+  const borrowBtn = event.target.closest('button[data-ai-borrow]');
+  if (borrowBtn) {
+    borrowRecommendedItem(borrowBtn.dataset.aiBorrow, borrowBtn);
+    return;
+  }
+  const locateBtn = event.target.closest('button[data-ai-locate]');
+  if (locateBtn) {
+    locateItemInInventory(locateBtn.dataset.aiLocate);
+    return;
+  }
+  const haveBtn = event.target.closest('button[data-ai-already-have]');
+  if (haveBtn) {
+    const itemName = haveBtn.dataset.aiAlreadyHave;
+    const text = `Saya sudah punya ${itemName}`;
+    $('aiRefineInput').value = text;
+    requestAiRecommendation({ agenda: aiState.agenda || $('aiAgendaInput').value, refinement: text });
   }
 });
 

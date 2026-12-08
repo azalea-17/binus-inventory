@@ -1,6 +1,13 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import {
+  getAiStatus,
+  recommendInventoryForAgenda,
+  reindexAllItems,
+  syncItemEmbedding,
+  validateRecommendRequest
+} from './ai.js';
+import {
   buildClearSessionCookie,
   buildSessionCookie,
   createRequireAuth,
@@ -16,11 +23,72 @@ import { validateItem } from './items.js';
 import { createMetricsRegistry } from './metrics.js';
 import { validateNote } from './notes.js';
 
+function createPerUserRateLimiter({ maxRequests = 10, windowMs = 60_000, onLimit } = {}) {
+  const buckets = new Map();
+
+  return function rateLimitMiddleware(req, res, next) {
+    const userKey = String(req.user?.id || req.ip || 'anonymous');
+    const now = Date.now();
+    const cutoff = now - windowMs;
+
+    const timestamps = (buckets.get(userKey) || []).filter(ts => ts > cutoff);
+    if (timestamps.length >= maxRequests) {
+      const oldestInWindow = timestamps[0];
+      const retryAfterSec = Math.max(1, Math.ceil((oldestInWindow + windowMs - now) / 1000));
+      buckets.set(userKey, timestamps);
+      if (typeof onLimit === 'function') onLimit(req);
+      res.set('Retry-After', String(retryAfterSec));
+      return res.status(429).json({
+        message: `Terlalu banyak permintaan AI. Coba lagi dalam ${retryAfterSec} detik.`,
+        retryAfterSeconds: retryAfterSec
+      });
+    }
+
+    timestamps.push(now);
+    buckets.set(userKey, timestamps);
+
+    // Opportunistic cleanup to keep memory bounded
+    if (buckets.size > 500) {
+      for (const [k, list] of buckets.entries()) {
+        const fresh = list.filter(ts => ts > cutoff);
+        if (fresh.length === 0) buckets.delete(k);
+        else buckets.set(k, fresh);
+      }
+    }
+
+    next();
+  };
+}
+
 export function createApp(pool, options = {}) {
   const app = express();
   const jwtSecret = options.jwtSecret || getJwtSecret();
   const requireAuth = createRequireAuth({ secret: jwtSecret });
   const metrics = createMetricsRegistry();
+  const aiEnv = options.aiEnv || process.env;
+  const aiFetch = options.aiFetch || fetch;
+  const syncEmbeddingsOnWrite = options.syncEmbeddingsOnWrite !== false;
+
+  const rawAiMaxRequests = Number(options.aiRateLimit?.maxRequests ?? aiEnv.AI_RATE_LIMIT_MAX ?? 10);
+  const rawAiWindowMs = Number(options.aiRateLimit?.windowMs ?? aiEnv.AI_RATE_LIMIT_WINDOW_MS ?? 60_000);
+  const aiMaxRequests = Number.isInteger(rawAiMaxRequests) && rawAiMaxRequests > 0 ? rawAiMaxRequests : 10;
+  const aiWindowMs = Number.isInteger(rawAiWindowMs) && rawAiWindowMs > 0 ? rawAiWindowMs : 60_000;
+  const aiRecommendRateLimiter = createPerUserRateLimiter({
+    maxRequests: aiMaxRequests,
+    windowMs: aiWindowMs,
+    onLimit: () => {
+      metrics.observeAiError('recommend', 'rate_limited');
+      metrics.observeAiRequest('recommend', 'rate_limited', 'rate_limited', 0);
+    }
+  });
+  const aiReindexRateLimiter = createPerUserRateLimiter({
+    maxRequests: 3,
+    windowMs: aiWindowMs,
+    onLimit: () => {
+      metrics.observeAiError('reindex', 'rate_limited');
+      metrics.observeAiRequest('reindex', 'rate_limited', 'rate_limited', 0);
+    }
+  });
 
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -29,7 +97,7 @@ export function createApp(pool, options = {}) {
     next();
   });
   app.use(metrics.middleware);
-  app.use('/api', express.json({ limit: '16kb' }));
+  app.use('/api', express.json({ limit: '32kb' }));
 
   app.get('/metrics', (req, res) => {
     const metricsToken = process.env.METRICS_TOKEN?.trim();
@@ -250,7 +318,11 @@ export function createApp(pool, options = {}) {
        RETURNING id, name, code, category, location, quantity, status, description`,
       [name, code, category, location, quantity, status, description]
     );
-    res.status(201).location(`/api/items/${result.rows[0].id}`).json(result.rows[0]);
+    const created = result.rows[0];
+    if (syncEmbeddingsOnWrite) {
+      await syncItemEmbedding(pool, created, { env: aiEnv, fetchImpl: aiFetch });
+    }
+    res.status(201).location(`/api/items/${created.id}`).json(created);
   });
 
   app.put('/api/items/:id', requireAuth, checkItem, async (req, res) => {
@@ -263,13 +335,73 @@ export function createApp(pool, options = {}) {
       [name, code, category, location, quantity, status, description, req.params.id]
     );
     if (!result.rowCount) return res.status(404).json({ message: 'Barang tidak ditemukan.' });
-    res.json(result.rows[0]);
+    const updated = result.rows[0];
+    if (syncEmbeddingsOnWrite) {
+      await syncItemEmbedding(pool, updated, { env: aiEnv, fetchImpl: aiFetch });
+    }
+    res.json(updated);
   });
 
   app.delete('/api/items/:id', requireAuth, async (req, res) => {
     const result = await pool.query('DELETE FROM items WHERE id = $1', [req.params.id]);
     if (!result.rowCount) return res.status(404).json({ message: 'Barang tidak ditemukan.' });
     res.status(204).end();
+  });
+
+  // AI recommendation routes (JWT + per-user rate limit + RLS notes)
+  app.get('/api/ai/status', requireAuth, async (req, res) => {
+    const status = await getAiStatus(pool, { env: aiEnv });
+    res.json({
+      ...status,
+      rateLimit: { maxRequests: aiMaxRequests, windowMs: aiWindowMs }
+    });
+  });
+
+  app.post('/api/ai/recommend', requireAuth, aiRecommendRateLimiter, requireJson, async (req, res) => {
+    const startNs = process.hrtime.bigint();
+    const { data, errors } = validateRecommendRequest(req.body);
+    if (Object.keys(errors).length) {
+      const durationSec = Number(process.hrtime.bigint() - startNs) / 1e9;
+      metrics.observeAiError('recommend', 'validation_error');
+      metrics.observeAiRequest('recommend', 'invalid', 'error', durationSec);
+      return res.status(400).json({ message: Object.values(errors)[0], errors });
+    }
+
+    try {
+      const result = await recommendInventoryForAgenda(pool, data, {
+        env: aiEnv,
+        fetchImpl: aiFetch,
+        userId: req.user.id
+      });
+      const durationSec = Number(process.hrtime.bigint() - startNs) / 1e9;
+      const isErrorFallback = result.fallbackCode === 'gemini_error' || result.fallbackCode === 'rate_limited';
+      if (isErrorFallback) {
+        metrics.observeAiError('recommend', result.fallbackCode);
+      }
+      metrics.observeAiRequest('recommend', result.mode, isErrorFallback ? 'fallback' : 'success', durationSec);
+      res.json(result);
+    } catch (error) {
+      const durationSec = Number(process.hrtime.bigint() - startNs) / 1e9;
+      metrics.observeAiError('recommend', 'internal_error');
+      metrics.observeAiRequest('recommend', 'error', 'error', durationSec);
+      throw error;
+    }
+  });
+
+  app.post('/api/ai/reindex', requireAuth, aiReindexRateLimiter, async (req, res) => {
+    const startNs = process.hrtime.bigint();
+    const onlyStale = req.body?.onlyStale === true;
+    try {
+      const summary = await reindexAllItems(pool, { env: aiEnv, fetchImpl: aiFetch, onlyStale });
+      const durationSec = Number(process.hrtime.bigint() - startNs) / 1e9;
+      metrics.observeAiRequest('reindex', summary.mode, 'success', durationSec);
+      res.json(summary);
+    } catch (error) {
+      const durationSec = Number(process.hrtime.bigint() - startNs) / 1e9;
+      metrics.observeAiError('reindex', 'internal_error');
+      metrics.observeAiRequest('reindex', 'error', 'error', durationSec);
+      throw error;
+    }
   });
 
   // Expose middleware helper reference for teammate integration if needed via app.locals

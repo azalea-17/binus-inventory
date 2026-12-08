@@ -186,4 +186,43 @@ describe('API with PostgreSQL & RLS', { skip: !connectionString }, () => {
       await secondPool.end();
     }
   });
+
+  test('AI recommendation respects pgvector grounding and PostgreSQL RLS isolation on notes', async () => {
+    const accountA = await registerAndLogin('Akun A', 'ai-a@binus.ac.id');
+    const accountB = await registerAndLogin('Akun B', 'ai-b@binus.ac.id');
+
+    await request('/api/items', 'POST', item, accountA.token);
+    await request('/api/notes', 'POST', {
+      title: 'Agenda Presentasi A',
+      content: 'Presentasi kelompok di Ruang 402 butuh Proyektor Epson.'
+    }, accountA.token);
+    await request('/api/notes', 'POST', {
+      title: 'Agenda Rahasia B',
+      content: 'Catatan rahasia milik Akun B.'
+    }, accountB.token);
+
+    const statusRes = await request('/api/ai/status', 'GET', undefined, accountA.token);
+    assert.equal(statusRes.status, 200);
+    const statusJson = await statusRes.json();
+    assert.equal(statusJson.totalItems, 1);
+
+    const recA = await request('/api/ai/recommend', 'POST', {
+      agenda: 'Presentasi kelompok pagi di ruang 402',
+      includeNotes: true
+    }, accountA.token);
+    assert.equal(recA.status, 200);
+    const bodyA = await recA.json();
+    assert.equal(bodyA.usedNotesCount, 1);
+    assert.deepEqual(bodyA.usedNotesTitles, ['Agenda Presentasi A']);
+    assert.equal(bodyA.recommendations[0].item.code, item.code);
+
+    const recB = await request('/api/ai/recommend', 'POST', {
+      agenda: 'Presentasi kelompok pagi di ruang 402',
+      includeNotes: true
+    }, accountB.token);
+    assert.equal(recB.status, 200);
+    const bodyB = await recB.json();
+    assert.equal(bodyB.usedNotesCount, 1);
+    assert.deepEqual(bodyB.usedNotesTitles, ['Agenda Rahasia B']);
+  });
 });
