@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { reindexAllItems } from './ai.js';
 import { hashPassword } from './auth.js';
 import { createPool, initializeDatabase, withUserRls } from './db.js';
@@ -127,15 +129,18 @@ const testAccounts = [
   }
 ];
 
-const pool = createPool();
-
-try {
-  await initializeDatabase(pool);
+export async function seedDatabase(pool, { skipInit = false, logger = console } = {}) {
+  if (!skipInit) {
+    await initializeDatabase(pool);
+  }
 
   const client = await pool.connect();
+  let insertedItems = 0;
+  let insertedUsers = 0;
+  const accountIds = [];
+
   try {
     await client.query('BEGIN');
-    let insertedItems = 0;
     for (const item of items) {
       const result = await client.query(
         `INSERT INTO items (name, code, category, location, quantity, status, description)
@@ -147,8 +152,6 @@ try {
       insertedItems += result.rowCount;
     }
 
-    let insertedUsers = 0;
-    const accountIds = [];
     for (const account of testAccounts) {
       const passwordHash = await hashPassword(account.password);
       const inserted = await client.query(
@@ -167,34 +170,47 @@ try {
       }
     }
     await client.query('COMMIT');
-    console.log(`${insertedItems} item diproses, ${insertedUsers} akun uji baru ditambahkan.`);
-
-    let insertedNotes = 0;
-    for (const entry of accountIds) {
-      const created = await withUserRls(pool, entry.id, async rlsClient => {
-        const existingNotes = await rlsClient.query('SELECT id FROM notes LIMIT 1');
-        if (existingNotes.rowCount > 0) return 0;
-        await rlsClient.query(
-          'INSERT INTO notes (user_id, title, content) VALUES ($1, $2, $3)',
-          [entry.id, entry.note.title, entry.note.content]
-        );
-        return 1;
-      });
-      insertedNotes += created;
-    }
-    console.log(`${insertedNotes} catatan pribadi uji (RLS) ditambahkan.`);
-
-    const reindexSummary = await reindexAllItems(pool, { onlyStale: true });
-    console.log(`${reindexSummary.indexed}/${reindexSummary.total} embedding pgvector (${reindexSummary.embeddingModel}) disinkronkan.`);
+    logger.log(`${insertedItems} item diproses, ${insertedUsers} akun uji baru ditambahkan.`);
   } catch (error) {
-    await client.query('ROLLBACK');
+    try {
+      await client.query('ROLLBACK');
+    } catch (_) {}
     throw error;
   } finally {
     client.release();
   }
-} catch (error) {
-  console.error('Gagal melakukan seed data:', error);
-  process.exitCode = 1;
-} finally {
-  await pool.end();
+
+  let insertedNotes = 0;
+  for (const entry of accountIds) {
+    const created = await withUserRls(pool, entry.id, async rlsClient => {
+      const existingNotes = await rlsClient.query('SELECT id FROM notes LIMIT 1');
+      if (existingNotes.rowCount > 0) return 0;
+      await rlsClient.query(
+        'INSERT INTO notes (user_id, title, content) VALUES ($1, $2, $3)',
+        [entry.id, entry.note.title, entry.note.content]
+      );
+      return 1;
+    });
+    insertedNotes += created;
+  }
+  logger.log(`${insertedNotes} catatan pribadi uji (RLS) ditambahkan.`);
+
+  const reindexSummary = await reindexAllItems(pool, { onlyStale: true });
+  logger.log(`${reindexSummary.indexed}/${reindexSummary.total} embedding pgvector (${reindexSummary.embeddingModel}) disinkronkan.`);
+
+  return { insertedItems, insertedUsers, insertedNotes, reindexSummary };
+}
+
+const isDirectRun = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+
+if (isDirectRun) {
+  const pool = createPool();
+  try {
+    await seedDatabase(pool);
+  } catch (error) {
+    console.error('Gagal melakukan seed data:', error);
+    process.exitCode = 1;
+  } finally {
+    await pool.end();
+  }
 }

@@ -8,3 +8,7 @@ coverage/
 
 # Catatan & panduan presentasi personal
 docs/
+
+# Konfigurasi Prometheus online yang memuat METRICS_TOKEN
+monitoring/prometheus.online.yml
+.neon

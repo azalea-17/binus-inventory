@@ -10,6 +10,7 @@ param (
     [int]$DelayMs = 150
 )
 
+$BaseUrl = $BaseUrl.TrimEnd('/')
 Write-Host "Memulai pengiriman request ke $BaseUrl selama $DurationSeconds detik..." -ForegroundColor Cyan
 
 $login = Invoke-RestMethod -Uri "$BaseUrl/api/auth/login" -Method Post -ContentType "application/json" -Body (@{
@@ -27,9 +28,9 @@ while ($sw.Elapsed.TotalSeconds -lt $DurationSeconds) {
         $total++
         try {
             if ($endpoint -eq "/api/health") {
-                Invoke-RestMethod -Uri "$BaseUrl$endpoint" -Method Get -TimeoutSec 5 | Out-Null
+                Invoke-RestMethod -Uri "$BaseUrl$endpoint" -Method Get -TimeoutSec 15 | Out-Null
             } else {
-                Invoke-RestMethod -Uri "$BaseUrl$endpoint" -Method Get -Headers $headers -TimeoutSec 5 | Out-Null
+                Invoke-RestMethod -Uri "$BaseUrl$endpoint" -Method Get -Headers $headers -TimeoutSec 15 | Out-Null
             }
         } catch {
             $errors++

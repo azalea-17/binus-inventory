@@ -1,0 +1,33 @@
+# ==============================================================================
+# BINUS INVENTORY - RENDER BLUEPRINT (FREE TIER DOCKER)
+# Deploy 1 container (Frontend + Express API + /metrics) terhubung ke Neon/Supabase
+# ==============================================================================
+services:
+  - type: web
+    name: binus-inventory
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: AUTO_SEED_ON_BOOT
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: METRICS_TOKEN
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.6-flash
+      - key: GEMINI_EMBEDDING_MODEL
+        value: gemini-embedding-001

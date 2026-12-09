@@ -8,6 +8,7 @@ param (
     [string]$BaseUrl = "http://localhost:8081"
 )
 
+$BaseUrl = $BaseUrl.TrimEnd('/')
 $passed = 0
 $failed = 0
 

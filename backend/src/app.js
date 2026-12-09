@@ -91,6 +91,7 @@ export function createApp(pool, options = {}) {
   });
 
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use((req, res, next) => {
     res.set('X-Content-Type-Options', 'nosniff');
     if (req.path.startsWith('/api/')) res.set('Cache-Control', 'no-store');
@@ -109,6 +110,10 @@ export function createApp(pool, options = {}) {
     }
     res.set('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
     res.send(metrics.renderPrometheusMetrics());
+  });
+
+  app.get('/health', (req, res) => {
+    res.type('text/plain').send('ok');
   });
 
   app.get('/api/health', async (req, res) => {

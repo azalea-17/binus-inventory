@@ -1,5 +1,6 @@
 import { createApp } from './app.js';
 import { createPool, initializeDatabase } from './db.js';
+import { seedDatabase } from './seed.js';
 
 const pool = createPool();
 const port = Number(process.env.PORT || 3000);
@@ -23,6 +24,14 @@ async function connectWithRetry(pool, maxRetries = 10, delayMs = 2000) {
 try {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT harus berupa angka 1–65535.');
   await connectWithRetry(pool);
+  if (process.env.AUTO_SEED_ON_BOOT === 'true') {
+    try {
+      await seedDatabase(pool, { skipInit: true });
+      console.log('[Seed] Data demo, akun uji RLS, dan embedding pgvector siap.');
+    } catch (seedError) {
+      console.error('[Seed] Auto-seed gagal saat startup (server tetap berjalan):', seedError);
+    }
+  }
   server = createApp(pool).listen(port, '0.0.0.0', () => {
     console.log(`BINUS Inventory berjalan di http://localhost:${port}`);
   });

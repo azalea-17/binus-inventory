@@ -1,0 +1,24 @@
+# Contoh konfigurasi Prometheus untuk scrape aplikasi BINUS Inventory yang online di Render.
+# Jangan commit file monitoring/prometheus.online.yml (berisi METRICS_TOKEN asli).
+# Gunakan .\scripts\start-online-monitoring.ps1 untuk membuat file ini otomatis.
+
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: 'binus-inventory-backend'
+    scheme: https
+    metrics_path: '/metrics'
+    authorization:
+      type: Bearer
+      credentials: 'ISI_DENGAN_METRICS_TOKEN_DARI_RENDER'
+    static_configs:
+      - targets: ['binus-inventory.onrender.com']
+        labels:
+          service: 'binus-inventory-backend'
+          environment: 'production-render'
+
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
